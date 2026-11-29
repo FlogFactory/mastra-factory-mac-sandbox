@@ -50,3 +50,30 @@ Dependabot opens weekly PRs (`.github/dependabot.yml`): `@ai-hero/sandcastle` on
 ## Pull requests
 - One issue per PR. Reference the issue (`Fixes #N`) in the description.
 - `main` is protected: a PR needs an approving review from the owner, who merges.
+
+<!-- gortex:communities:start -->
+## Community Skills
+
+| Area | Description | Explore |
+|------|-------------|---------|
+| Src 2 Dirs | 28 symbols | `analyze(operation:"communities", id:"community-1")` |
+| 1 Dirs Start | 24 symbols | `analyze(operation:"communities", id:"community-9")` |
+| 1 Dirs Constructor Sandbox | 24 symbols | `analyze(operation:"communities", id:"community-10")` |
+| Src 1 Dirs Buildcommandscript | 21 symbols | `analyze(operation:"communities", id:"community-2")` |
+| 2 Dirs | 20 symbols | `analyze(operation:"communities", id:"community-13")` |
+| Test 2 Dirs | 20 symbols | `analyze(operation:"communities", id:"community-4")` |
+| Src 1 Dirs Seatbeltfactorysandbox | 18 symbols | `analyze(operation:"communities", id:"community-0")` |
+| Src Seatbeltsandbox | 15 symbols | `analyze(operation:"communities", id:"community-8")` |
+| Src Seedpnpmcopy | 15 symbols | `analyze(operation:"communities", id:"community-12")` |
+| 1 Dirs Clonetree | 15 symbols | `analyze(operation:"communities", id:"community-14")` |
+| Community 15 | 10 symbols | `analyze(operation:"communities", id:"community-15")` |
+| 1 Dirs Macfreemembytes | 7 symbols | `analyze(operation:"communities", id:"community-7")` |
+| Src Freediskbytes | 6 symbols | `analyze(operation:"communities", id:"community-6")` |
+| 1 Dirs Constructor Limiter | 6 symbols | `analyze(operation:"communities", id:"community-3")` |
+| 1 Dirs Admissionblock | 6 symbols | `analyze(operation:"communities", id:"community-5")` |
+| 1 Dirs Seatbeltliteral | 5 symbols | `analyze(operation:"communities", id:"community-11")` |
+| Test Fixture Seed Test | 4 symbols | `analyze(operation:"communities", id:"community-20")` |
+| Test Fixture Browser Seed Test | 4 symbols | `analyze(operation:"communities", id:"community-16")` |
+| Test Seatbeltnestingrefused | 3 symbols | `analyze(operation:"communities", id:"community-18")` |
+
+<!-- gortex:communities:end -->
