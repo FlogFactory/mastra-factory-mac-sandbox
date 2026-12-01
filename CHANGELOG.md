@@ -2,6 +2,10 @@
 
 All notable changes to this package. It follows [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- Dependency update: `@ai-hero/sandcastle` 0.15.0 (from 0.14.1). `browserSeed` now uses Sandcastle's `seatbelt({ machServices })` (`register: ["org.chromium.*"]`, `lookup: ["org.chromium.Chromium.MachPortRendezvousServer.*"]`) instead of the `extraProfile` patch, so a seeded session starts on stock Sandcastle and no consumer patch is needed. The lookup rule is narrower than before (the rendezvous server only) and the register rule wider (`org.chromium.*`), as Sandcastle's live Chromium run required. The `extraProfile` probe and the `SandboxIsolationError` it raised on an unpatched provider are gone, and so is the extra write-deny on `.browsers`: a read-only mount is already write-protected. Run the browser with `--no-sandbox`. Sandcastle 0.15.0 also denies the Podman machine API socket.
+
 ## 0.3.2 (2026-11-29)
 
 - Dependency update: `@ai-hero/sandcastle` 0.14.1 (from 0.14.0). Sessions now get seatbelt's private home and temp dirs removed when a run is interrupted, and a repo's real path is resolved at run start so macOS `/tmp`-style symlinks work. `extraProfile` is still not upstream, so a seeded `browserSeed` session still needs the consumer's patch and `start()` still refuses with `SandboxIsolationError` without it.

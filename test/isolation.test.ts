@@ -483,17 +483,9 @@ describe('browser seed (macOS)', { skip: skipReason }, () => {
     if (dir) rmSync(dir, { recursive: true, force: true });
   });
 
-  test('a seeded session gets a read-only copy, or is refused without extraProfile', async () => {
+  test('a seeded session gets a read-only copy', async () => {
     sb = new SeatbeltSandbox({ sessionId: 'browsers', root: join(dir, 'sandboxes'), browserSeed: seed, commandTimeoutMs: 120_000 });
-    try {
-      await sb.start();
-    } catch (err) {
-      // An unpatched provider can't run a seeded session: reporting that is the contract.
-      assert.ok(err instanceof SandboxIsolationError, String(err));
-      assert.match(err.message, /extraProfile/);
-      assert.equal(sb.status, 'error');
-      return;
-    }
+    await sb.start();
 
     const copy = join(sb.sessionRoot, '.browsers');
     const sandbox = sb;

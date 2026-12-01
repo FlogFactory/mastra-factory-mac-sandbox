@@ -50,7 +50,7 @@
     "prepublishOnly": "npm run check && npm test"
   },
   "dependencies": {
-    "@ai-hero/sandcastle": "0.14.1"
+    "@ai-hero/sandcastle": "0.15.0"
   },
   "peerDependencies": {
     "@mastra/core": ">=1.85.0 <2",
