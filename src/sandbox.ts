@@ -9,7 +9,7 @@
  * unreadable from inside, and refuses to start if one is not.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { MastraSandbox } from '@mastra/core/workspace';
@@ -67,8 +67,8 @@ export interface SeatbeltSandboxOptions {
    * usable seed reports a missing browser instead of downloading one. The seed itself stays
    * unreadable from inside. Default: none, Playwright uses the private HOME.
    *
-   * Needs a Sandcastle whose `seatbelt()` accepts `extraProfile` (Chromium cannot register its
-   * Mach rendezvous port otherwise); start() refuses to run a seeded session without it.
+   * Chromium also needs Mach services the default profile denies, so a seeded session passes
+   * `machServices` to `seatbelt()` (see `BROWSER_MACH_SERVICES`).
    */
   browserSeed?: string;
 }
@@ -91,27 +91,16 @@ function real(p: string): string {
   }
 }
 
-/** Escape a host path for a Seatbelt string literal. */
-function seatbeltLiteral(p: string): string {
-  return `"${p.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
-}
-
 /**
- * The extra profile a seeded Chromium needs. `seatbelt()` appends it after its own rules, so these
- * win: the Mach allows beat the base `deny mach-lookup`, and the write deny covers the session's
- * copy even though it sits inside the writable home.
+ * The Mach services a seeded headless Chromium needs. Registering is wider (`org.chromium.*`)
+ * because Chromium needs it to start; lookup stays on the rendezvous server so a command can't
+ * reach other `org.chromium.*` services on the host. `seatbelt()` places these before its own
+ * container-engine, XPC and git-control-file denies, so they cannot reopen a protected path.
  */
-export function browserSeedProfile(browsersDir: string): string {
-  return [
-    "; Chromium's Mach rendezvous port: without both rules Chromium hangs.",
-    '(allow mach-register (global-name-prefix "org.chromium.Chromium.MachPortRendezvousServer"))',
-    '(allow mach-lookup (global-name-prefix "org.chromium.Chromium.MachPortRendezvousServer"))',
-    `(deny file-write* (subpath ${seatbeltLiteral(browsersDir)}))`,
-  ].join('\n');
-}
-
-/** `extraProfile` isn't in 0.14.0's types; the patch adds it at runtime, so it is detected there. */
-type PatchedSeatbeltOptions = Parameters<typeof seatbelt>[0] & { extraProfile?: string };
+export const BROWSER_MACH_SERVICES = {
+  register: ['org.chromium.*'],
+  lookup: ['org.chromium.Chromium.MachPortRendezvousServer.*'],
+} as const;
 
 export class SeatbeltSandbox extends MastraSandbox {
   readonly id: string;
@@ -238,10 +227,9 @@ export class SeatbeltSandbox extends MastraSandbox {
       // Writable, and only this session's copy: the seed is never mounted.
       mounts.push({ hostPath: copy, sandboxPath: copy });
     }
+    let machServices: { register: string[]; lookup: string[] } | undefined;
     // When the seed is unusable the session still starts: Playwright then reports a missing
     // browser, which the agent can pass on, instead of downloading one.
-    let probe: string | undefined;
-    let extraProfile: string | undefined;
     if (this.#browserSeed) {
       const copy = join(this.#sessionRoot, '.browsers');
       excludeFromSessionRoot(this.#sessionRoot, '/.browsers/');
@@ -253,62 +241,27 @@ export class SeatbeltSandbox extends MastraSandbox {
       // A restarted session already has its copy; it is just as usable as a fresh clone.
       if (seedResult.seeded || seedResult.reason === 'already present') {
         // Read-only, at its host path (this provider shows mounts where they live), and only this
-        // session's copy: the seed is never mounted.
+        // session's copy: the seed is never mounted. A read-only mount is also write-protected.
         mounts.push({ hostPath: copy, sandboxPath: copy, readonly: true });
         this.#env.PLAYWRIGHT_BROWSERS_PATH = copy;
-        // Prove the provider honours extraProfile before trusting it: deny a file inside the
-        // read-only `.bin` mount, which the profile otherwise allows reading. The probe goes there
-        // because that directory is mounted; nothing else under the session root is visible inside.
-        probe = join(this.#binDir, '.browser-seed-probe');
-        writeFileSync(probe, '');
-        extraProfile = `${browserSeedProfile(copy)}\n(deny file-read* (literal ${seatbeltLiteral(probe)}))`;
+        machServices = { register: [...BROWSER_MACH_SERVICES.register], lookup: [...BROWSER_MACH_SERVICES.lookup] };
       }
     }
-    let sb: Sandbox;
+    const sb = await createSandbox({
+      cwd: this.#sessionRoot,
+      branch: `session/${safeId(this.id)}`,
+      sandbox: seatbelt({ mounts, machServices }),
+    });
     try {
-      const sandbox = seatbelt({ mounts, extraProfile } as PatchedSeatbeltOptions);
-      sb = await createSandbox({
-        cwd: this.#sessionRoot,
-        branch: `session/${safeId(this.id)}`,
-        sandbox,
-      });
-    } catch (err) {
-      if (probe) rmSync(probe, { force: true });
-      throw err;
-    }
-    try {
-      if (probe) await this.#verifyBrowserSeed(sb, probe);
       await this.#verifyDenyRead(sb);
     } catch (err) {
       await sb.close().catch(() => undefined);
       this.status = 'error';
       throw err;
-    } finally {
-      // The deny rule that named it stays in the profile; a nonexistent path is harmless.
-      if (probe) rmSync(probe, { force: true });
     }
     this.#sb = sb;
     this.setWorkingDirectory(sb.worktreePath);
     this.status = 'running';
-  }
-
-  /**
-   * Fail closed: a seeded Chromium only works when the provider applies extraProfile. If the probe
-   * is still readable, it was ignored, and Chromium would hang on its Mach rendezvous port.
-   */
-  async #verifyBrowserSeed(sb: Sandbox, probe: string): Promise<void> {
-    const r = await sb.exec(`/bin/bash -c ${shq(buildReadProbeScript([probe]))}`, { stdin: '' });
-    const readable = r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (r.exitCode !== 0 && readable.length === 0 && r.stderr.trim()) {
-      throw new SandboxIsolationError(`extraProfile check failed to run: ${r.stderr.trim().slice(0, 300)}`);
-    }
-    if (readable.length > 0) {
-      throw new SandboxIsolationError(
-        `this seatbelt() ignored extraProfile, so Chromium could not register its Mach port and ` +
-          `would hang; refusing to start a seeded session. Apply the extraProfile patch to ` +
-          `@ai-hero/sandcastle, or drop browserSeed.`,
-      );
-    }
   }
 
   /** Fail closed: if any deny path is readable from inside, the sandbox doesn't start. */

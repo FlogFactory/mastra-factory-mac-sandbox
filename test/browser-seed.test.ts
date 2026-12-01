@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { browserSeedProfile, SandboxIsolationError, SeatbeltSandbox } from '../src/sandbox.ts';
+import { BROWSER_MACH_SERVICES, SandboxIsolationError, SeatbeltSandbox } from '../src/sandbox.ts';
 import { seedBrowsersCopy } from '../src/seed.ts';
 
 const skip = process.platform === 'darwin' ? false : 'APFS clones are macOS only';
@@ -18,21 +18,11 @@ function fixture(): { dir: string; seed: string; copy: string } {
   return { dir, seed, copy: join(dir, 'session', '.browsers') };
 }
 
-test('browserSeedProfile: the two Mach rules and a write deny, nothing else', () => {
-  const profile = browserSeedProfile('/sandboxes/session/.browsers');
-  const rules = profile.split('\n').filter((l) => l.trim() && !l.trim().startsWith(';'));
-  assert.deepEqual(rules, [
-    '(allow mach-register (global-name-prefix "org.chromium.Chromium.MachPortRendezvousServer"))',
-    '(allow mach-lookup (global-name-prefix "org.chromium.Chromium.MachPortRendezvousServer"))',
-    '(deny file-write* (subpath "/sandboxes/session/.browsers"))',
-  ]);
-  // No rule widens reads or writes anywhere else.
-  for (const rule of rules) assert.match(rule, /^\((?:allow mach-(?:register|lookup)|deny file-write\*)/);
-});
-
-test('browserSeedProfile: quotes and backslashes in the path are escaped', () => {
-  const profile = browserSeedProfile('/odd/"name"/back\\slash');
-  assert.ok(profile.includes('(deny file-write* (subpath "/odd/\\"name\\"/back\\\\slash"))'));
+test('BROWSER_MACH_SERVICES: register org.chromium.*, look up only the rendezvous server', () => {
+  assert.deepEqual(BROWSER_MACH_SERVICES, {
+    register: ['org.chromium.*'],
+    lookup: ['org.chromium.Chromium.MachPortRendezvousServer.*'],
+  });
 });
 
 test('seedBrowsersCopy clones the browsers tree once and keeps the session copy', { skip }, () => {
