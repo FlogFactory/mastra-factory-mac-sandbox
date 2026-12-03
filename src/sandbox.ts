@@ -257,7 +257,9 @@ export class SeatbeltSandbox extends MastraSandbox {
       throw err;
     }
     const announced = this.workingDirectory!;
-    if (realpathSync(sb.worktreePath) !== realpathSync(announced)) {
+    // `real()` falls back to `resolve()` for a missing path, so a worktree that landed elsewhere
+    // still closes `sb` and reports where Sandcastle put it instead of throwing ENOENT.
+    if (realpathSync(sb.worktreePath) !== real(announced)) {
       await sb.close().catch(() => undefined);
       this.status = 'error';
       throw new Error(`Sandcastle made the worktree at ${sb.worktreePath}, not the announced ${announced}`);
