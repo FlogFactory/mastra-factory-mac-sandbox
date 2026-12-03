@@ -28,6 +28,10 @@ export function safeId(id: string): string {
  *
  * The sandbox's first `PATH` entry (Sandcastle's private bin dir, with its `mktemp` shim) is put
  * back in front after the env, so a caller-set `PATH` can't drop it.
+ *
+ * Run it with `/bin/bash --norc -c`: with its stdin a socket (Node's pipes on macOS), bash otherwise
+ * sources `~/.bashrc` first, which the session can write, so it could change `PATH` before the
+ * script reads it.
  */
 export function buildCommandScript(command: string, args: readonly string[], timeoutSecs: number): string {
   const argv = [command, ...args].map(shq).join(' ');
