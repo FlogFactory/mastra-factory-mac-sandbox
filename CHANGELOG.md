@@ -2,7 +2,7 @@
 
 All notable changes to this package. It follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.3.4 (2026-12-04)
 
 - `workingDirectory` is set when the sandbox is constructed, to the worktree Sandcastle will create (`<sessionRoot>/.sandcastle/worktrees/session-<id>`), instead of only after `start()`. Factory reads it when it builds a session's workspace, before the sandbox starts, to set the session's workspace root. Without it the root was set only once, lazily, and a session that reused that workspace kept an empty root, so `submit_plan` failed with "this session has no workspace root". `start()` now refuses to run if Sandcastle created the worktree anywhere else.
 
