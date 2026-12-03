@@ -9,7 +9,7 @@
  * unreadable from inside, and refuses to start if one is not.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
 import { MastraSandbox } from '@mastra/core/workspace';
@@ -17,7 +17,7 @@ import type { CommandResult, ExecuteCommandOptions, ProviderStatus } from '@mast
 import { createSandbox, type MountConfig, type Sandbox } from '@ai-hero/sandcastle';
 import { seatbelt } from '@ai-hero/sandcastle/sandboxes/seatbelt';
 import type { ExecutionLimiter } from './limiter.ts';
-import { buildCommandScript, buildEnvExports, buildMktempShim, buildReadProbeScript, pickEnv, safeId, shq } from './script.ts';
+import { buildCommandScript, buildEnvExports, buildReadProbeScript, pickEnv, safeId, shq } from './script.ts';
 import { seedBrowsersCopy, seedPnpmCopy, type SeedResult } from './seed.ts';
 
 export const DEFAULT_ROOT = join(homedir(), '.factory-sandboxes');
@@ -111,7 +111,6 @@ export class SeatbeltSandbox extends MastraSandbox {
   preservedWorktreePath?: string;
 
   readonly #sessionRoot: string;
-  readonly #binDir: string;
   readonly #timeoutMs: number;
   readonly #env: Record<string, string>;
   readonly #denyRead: string[];
@@ -126,7 +125,6 @@ export class SeatbeltSandbox extends MastraSandbox {
     this.id = o.sessionId;
     const root = resolve(o.root ?? DEFAULT_ROOT);
     this.#sessionRoot = join(root, safeId(o.sessionId));
-    this.#binDir = join(this.#sessionRoot, '.bin');
     this.#timeoutMs = o.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
     if (!(this.#timeoutMs > 0)) throw new Error('commandTimeoutMs must be positive');
     this.#env = { ...DEFAULT_ENV, ...pickEnv(o.passEnv ?? [], process.env), ...o.env };
@@ -203,16 +201,7 @@ export class SeatbeltSandbox extends MastraSandbox {
       git('-c', 'user.name=factory-sandbox', '-c', 'user.email=sandbox@localhost.invalid', '-c', 'commit.gpgsign=false',
         'commit', '-q', '--allow-empty', '-m', 'session root');
     }
-    // The `mktemp` shim. macOS creates a template-less (or `-t`) temp file outside `$TMPDIR`,
-    // which the profile denies, so commands get a shim first on `PATH`. It is written before the
-    // sandbox exists because Sandcastle drops a mount whose path is not there yet, and mounted
-    // read-only so the session gains no writable path and cannot replace it.
-    mkdirSync(this.#binDir, { recursive: true });
-    const shim = join(this.#binDir, 'mktemp');
-    writeFileSync(shim, buildMktempShim());
-    chmodSync(shim, 0o755);
-    excludeFromSessionRoot(this.#sessionRoot, '/.bin/');
-    const mounts: MountConfig[] = [{ hostPath: this.#binDir, sandboxPath: this.#binDir, readonly: true }];
+    const mounts: MountConfig[] = [];
     if (this.#pnpmSeed) {
       const copy = join(this.#sessionRoot, '.pnpm');
       excludeFromSessionRoot(this.#sessionRoot, '/.pnpm/');
@@ -291,7 +280,7 @@ export class SeatbeltSandbox extends MastraSandbox {
     });
     const t = Date.now();
     try {
-      const r = await sb.exec(`/bin/bash -c ${shq(buildCommandScript(command, args, secs, this.#binDir))}`, {
+      const r = await sb.exec(`/bin/bash -c ${shq(buildCommandScript(command, args, secs))}`, {
         cwd: options.cwd ?? this.workingDirectory,
         stdin: buildEnvExports(env) + '\n',
         onLine: options.onStdout ? (line: string) => options.onStdout!(line + '\n') : undefined,

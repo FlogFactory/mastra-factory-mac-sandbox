@@ -41,9 +41,9 @@ On each session's `start()`, the sandbox runs a probe inside Seatbelt and **refu
 
 macOS `mktemp` without a template ignores `$TMPDIR`: it writes to the per-user temp dir (`/var/folders/…/T`), which the sandbox denies because that dir is shared. Any tool that shells out to bare `mktemp` therefore failed inside a session; in Factory 0.30 that is the Changes panel's diffs and file contents.
 
-Each session gets a read-only `mktemp` shim at `<sessionRoot>/.bin`, first on `PATH`. Bare `mktemp`, `mktemp -d`, `mktemp -t prefix` (and `-q`/`-u`) create their file under the session's private `TMPDIR`. Anything else — an explicit template, `-p`, `--suffix`, `--`, an unknown flag — goes to the system `mktemp` unchanged, so the shim never changes a call it doesn't understand.
+Sandcastle's `seatbelt()` (0.16.1 and later) puts a read-only `mktemp` shim first on the sandbox's `PATH`. When a call names neither a dir (`-p`, `--tmpdir`) nor a template, it adds `-p "$TMPDIR"`, so bare `mktemp`, `mktemp -d` and `mktemp -t prefix` create their file under the session's private `TMPDIR`; any other call goes to the system `mktemp` unchanged. Each command puts that shim's dir back in front of `PATH` after its env is applied, so a caller-set `PATH` can't drop it.
 
-It is a convenience, not a security boundary: a command that sets `PATH` itself, calls `/usr/bin/mktemp` directly, or overwrites the shim's directory would bypass it. The shim dir is mounted read-only, so the session can't rewrite the shim, and the shared per-user temp dir stays denied. Point `MKTEMP_REAL` at another binary to replace the one it delegates to (that is the test seam).
+It is a convenience, not a security boundary: a command that calls `/usr/bin/mktemp` directly bypasses it. The session can't rewrite the shim, and the shared per-user temp dir stays denied.
 
 ## Options
 

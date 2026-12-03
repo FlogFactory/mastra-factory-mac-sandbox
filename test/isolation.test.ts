@@ -5,11 +5,11 @@
  */
 import { describe, test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { SeatbeltSandbox, SandboxIsolationError, ResourceLimiter } from '../src/index.ts';
+import { SeatbeltSandbox, SandboxIsolationError, ResourceLimiter, shq } from '../src/index.ts';
 
 const onMac = process.platform === 'darwin';
 const GiB = 1024 ** 3;
@@ -303,14 +303,14 @@ describe('mktemp shim (macOS)', { skip: skipReason }, () => {
     assert.equal((await sh(`test -d ${madeDir}`)).success, true);
   });
 
-  test('the shim is first on PATH and cannot be rewritten from inside', async () => {
-    const bin = join(sb.sessionRoot, '.bin');
+  test("Sandcastle's shim is first on PATH, even with a caller-set PATH, and read-only", async () => {
     const r = await sh('command -v mktemp; printf %s "$PATH"');
     const [found, path] = r.stdout.split('\n') as [string, string];
-    assert.equal(found, join(bin, 'mktemp'));
-    assert.equal(path.split(':')[0], bin);
-    assert.equal(statSync(join(bin, 'mktemp')).mode & 0o777, 0o755);
-    assert.equal((await sh(`echo x > ${join(bin, 'mktemp')}`)).success, false);
+    assert.equal(dirname(found), path.split(':')[0]);
+    assert.notEqual(found, '/usr/bin/mktemp');
+    const withPath = await sb.executeCommand('/bin/sh', ['-c', 'command -v mktemp'], { env: { PATH: '/usr/bin:/bin' } });
+    assert.equal(withPath.stdout.trim(), found);
+    assert.equal((await sh(`echo x > ${shq(found)}`)).success, false);
   });
 
   test('an explicit template is still honoured', async () => {
