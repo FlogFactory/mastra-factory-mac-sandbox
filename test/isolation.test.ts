@@ -49,7 +49,7 @@ const skipReason = !onMac
 
 describe('Seatbelt isolation (macOS)', { skip: skipReason }, () => {
   let dir: string, homeFixture: string, secretsDir: string, otherRepo: string;
-  let limiter: ResourceLimiter, sb: SeatbeltSandbox;
+  let limiter: ResourceLimiter, sb: SeatbeltSandbox, announcedWorkdir: string | undefined;
   const sh = (script: string, opts: Parameters<SeatbeltSandbox['executeCommand']>[2] = {}) =>
     sb.executeCommand('/bin/sh', ['-c', script], opts);
 
@@ -84,6 +84,7 @@ describe('Seatbelt isolation (macOS)', { skip: skipReason }, () => {
       passEnv: ['LANG'],
       limiter,
     });
+    announcedWorkdir = sb.workingDirectory;
     await sb.start(); // also proves every deny path is unreadable, or it throws
   });
 
@@ -95,7 +96,9 @@ describe('Seatbelt isolation (macOS)', { skip: skipReason }, () => {
   });
 
   test('commands run in the session worktree, with literal args and streamed stdout', async () => {
-    assert.ok(sb.workingDirectory!.startsWith(join(sb.sessionRoot, '.sandcastle', 'worktrees')));
+    // Factory roots the session on the path announced before start, so it must be Sandcastle's worktree.
+    assert.equal(sb.workingDirectory, announcedWorkdir);
+    assert.ok(existsSync(join(sb.workingDirectory!, '.git')));
     const lines: string[] = [];
     const r = await sb.executeCommand('/bin/sh', ['-c', 'pwd; echo "$1"', 'x', 'a b;$(id)'], { onStdout: (l) => lines.push(l) });
     assert.equal(r.success, true);

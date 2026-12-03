@@ -23,6 +23,17 @@ test('the callback builds a sandbox per session without touching disk', () => {
   }
 });
 
+test('the working directory is known before start, so Factory can root the session at once', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'mfms-unit-'));
+  try {
+    const sb = new SeatbeltSandbox({ sessionId: 'sess/1', root: join(dir, 'boxes') });
+    assert.equal(sb.workingDirectory, join(sb.sessionRoot, '.sandcastle', 'worktrees', 'session-sess-1'));
+    assert.equal(existsSync(join(dir, 'boxes')), false, 'construction must be side-effect free');
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('defaults: root without spaces, ~/.ssh and the server .env denied', () => {
   assert.equal(DEFAULT_ROOT, join(homedir(), '.factory-sandboxes'));
   assert.doesNotMatch(DEFAULT_ROOT.replace(homedir(), ''), /\s/);
