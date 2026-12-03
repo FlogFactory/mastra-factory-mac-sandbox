@@ -111,6 +111,10 @@ export class SeatbeltSandbox extends MastraSandbox {
   preservedWorktreePath?: string;
 
   readonly #sessionRoot: string;
+
+  get #branch(): string {
+    return `session/${safeId(this.id)}`;
+  }
   readonly #timeoutMs: number;
   readonly #env: Record<string, string>;
   readonly #denyRead: string[];
@@ -125,6 +129,10 @@ export class SeatbeltSandbox extends MastraSandbox {
     this.id = o.sessionId;
     const root = resolve(o.root ?? DEFAULT_ROOT);
     this.#sessionRoot = join(root, safeId(o.sessionId));
+    // Factory roots the session (and `submit_plan`) on the working directory it sees when it builds
+    // the workspace, which is before start(). Announce Sandcastle's worktree path now; start()
+    // checks Sandcastle used it.
+    this.setWorkingDirectory(join(this.#sessionRoot, '.sandcastle', 'worktrees', this.#branch.replaceAll('/', '-')));
     this.#timeoutMs = o.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
     if (!(this.#timeoutMs > 0)) throw new Error('commandTimeoutMs must be positive');
     this.#env = { ...DEFAULT_ENV, ...pickEnv(o.passEnv ?? [], process.env), ...o.env };
@@ -238,7 +246,7 @@ export class SeatbeltSandbox extends MastraSandbox {
     }
     const sb = await createSandbox({
       cwd: this.#sessionRoot,
-      branch: `session/${safeId(this.id)}`,
+      branch: this.#branch,
       sandbox: seatbelt({ mounts, machServices }),
     });
     try {
@@ -248,8 +256,13 @@ export class SeatbeltSandbox extends MastraSandbox {
       this.status = 'error';
       throw err;
     }
+    const announced = this.workingDirectory!;
+    if (realpathSync(sb.worktreePath) !== realpathSync(announced)) {
+      await sb.close().catch(() => undefined);
+      this.status = 'error';
+      throw new Error(`Sandcastle made the worktree at ${sb.worktreePath}, not the announced ${announced}`);
+    }
     this.#sb = sb;
-    this.setWorkingDirectory(sb.worktreePath);
     this.status = 'running';
   }
 
