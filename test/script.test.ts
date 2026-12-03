@@ -55,11 +55,12 @@ test('the read probe names readable paths and skips missing ones, never printing
 });
 
 test("the command script keeps the sandbox's first PATH entry first, after the env", () => {
-  const out = execFileSync('/bin/bash', ['-c', buildCommandScript('/bin/sh', ['-c', 'printf %s "$PATH"'], 0)], {
+  const out = execFileSync('/bin/bash', ['-c', buildCommandScript('/usr/bin/printenv', ['PATH'], 0)], {
     input: buildEnvExports({ PATH: '/opt/caller/bin:/usr/bin:/bin' }) + '\n',
     env: { PATH: '/private/sandbox/bin:/usr/bin:/bin', TMPDIR: '/private/sandbox/tmp' },
     encoding: 'utf8',
   });
-  // A caller-set PATH cannot drop Sandcastle's bin dir (and its mktemp shim).
-  assert.equal(out, '/private/sandbox/bin:/opt/caller/bin:/usr/bin:/bin');
+  // A caller-set PATH cannot drop Sandcastle's bin dir (and its mktemp shim). printenv, not a
+  // second shell: macOS runners' /bin/sh can be zsh, whose /etc/zshenv rewrites PATH.
+  assert.equal(out, '/private/sandbox/bin:/opt/caller/bin:/usr/bin:/bin\n');
 });
