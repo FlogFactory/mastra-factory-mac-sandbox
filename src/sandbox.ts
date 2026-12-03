@@ -255,7 +255,7 @@ export class SeatbeltSandbox extends MastraSandbox {
 
   /** Fail closed: if any deny path is readable from inside, the sandbox doesn't start. */
   async #verifyDenyRead(sb: Sandbox): Promise<void> {
-    const r = await sb.exec(`/bin/bash -c ${shq(buildReadProbeScript(this.#denyRead))}`, { stdin: '' });
+    const r = await sb.exec(`/bin/bash --norc -c ${shq(buildReadProbeScript(this.#denyRead))}`, { stdin: '' });
     const readable = r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
     if (r.exitCode !== 0 && readable.length === 0 && r.stderr.trim()) {
       throw new SandboxIsolationError(`deny-path check failed to run: ${r.stderr.trim().slice(0, 300)}`);
@@ -280,7 +280,7 @@ export class SeatbeltSandbox extends MastraSandbox {
     });
     const t = Date.now();
     try {
-      const r = await sb.exec(`/bin/bash -c ${shq(buildCommandScript(command, args, secs))}`, {
+      const r = await sb.exec(`/bin/bash --norc -c ${shq(buildCommandScript(command, args, secs))}`, {
         cwd: options.cwd ?? this.workingDirectory,
         stdin: buildEnvExports(env) + '\n',
         onLine: options.onStdout ? (line: string) => options.onStdout!(line + '\n') : undefined,
