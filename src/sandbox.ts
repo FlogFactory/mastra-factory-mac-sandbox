@@ -105,7 +105,12 @@ export const BROWSER_MACH_SERVICES = {
 export class SeatbeltSandbox extends MastraSandbox {
   readonly id: string;
   readonly name = 'seatbelt';
-  readonly provider = 'sandcastle-seatbelt';
+  /**
+   * `local` because commands run on this host and its paths are host paths. Factory roots a session
+   * from `workingDirectory` when it builds the workspace only for a `local` provider; any other is
+   * rooted lazily, once, so a reused workspace kept an empty root and `submit_plan` failed.
+   */
+  readonly provider = 'local';
   status: ProviderStatus = 'pending';
   /** Set by destroy() when Sandcastle kept the worktree (it had uncommitted changes). */
   preservedWorktreePath?: string;
