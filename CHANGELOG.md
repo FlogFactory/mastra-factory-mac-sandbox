@@ -4,7 +4,7 @@ All notable changes to this package. It follows [Semantic Versioning](https://se
 
 ## Unreleased
 
-- `provider` is now `local` (was `sandcastle-seatbelt`). Factory roots a session from `workingDirectory` when it builds the session's workspace only for a `local` provider, so 0.3.4's change didn't reach it: a session whose workspace was reused still kept an empty root, and `submit_plan` still failed with "this session has no workspace root". Commands run on this host and its paths are host paths, so `local` is accurate. Factory hides its "recreate sandbox" action for a `local` provider.
+- `provider` is now `local` (was `sandcastle-seatbelt`). Factory roots a session from `workingDirectory` when it builds the session's workspace only for a `local` provider, so 0.3.4's change didn't reach it: a session whose workspace was reused still kept an empty root, and `submit_plan` still failed with "this session has no workspace root". Commands run on this host and its paths are host paths, so `local` is accurate.
 
 ## 0.3.4 (2026-12-04)
 
