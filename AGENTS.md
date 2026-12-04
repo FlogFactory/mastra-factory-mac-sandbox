@@ -59,3 +59,4 @@ Dependabot opens weekly PRs (`.github/dependabot.yml`): `@ai-hero/sandcastle` on
 
 - One issue per PR. Reference the issue (`Fixes #N`) in the description.
 - `main` is protected: a PR needs an approving review from the owner, who merges.
+- End the description with a `## Harness notes` section: what in the Factory's harness got in your way in this session (a command the sandbox refused, a tool that failed, a skill or instruction you had to work around, a step you retried), one bullet each, or `None.` The factory's weekly harness review collects these.
