@@ -4,13 +4,13 @@
 
 ## Layout
 
-- `src/sandbox.ts`: `SeatbeltSandbox`, the `MastraSandbox` that runs every command through Sandcastle's Seatbelt provider, and the start-up deny-read check.
+- `src/sandbox.ts`: `SeatbeltSandbox`, the `MastraSandbox` that runs every command through Sandcastle's Seatbelt provider.
 - `src/factory.ts`: `seatbeltFactorySandbox()`, the one-call Factory `sandbox` callback.
 - `src/limiter.ts`: the `ExecutionLimiter` interface and the in-process `ResourceLimiter` (memory, disk, load admission).
 - `src/private-dirs.ts`: moves Sandcastle's private `HOME` and `TMPDIR` out of commands' reach before they are deleted.
 - `src/script.ts`: pure helpers that build the bash script and env exports.
 - `src/seed.ts`: everything one seed needs (`pnpmSeed`, `browserSeed`): path validation, the one-call APFS clone of a host-filled directory into a session, and the mounts, env and Mach services that follow.
-- `src/paths.ts`: the path checks the sandbox and its seeds share, and `SandboxIsolationError`.
+- `src/deny-read.ts`: the deny-read policy: default deny paths, real-path resolution, overlap refusal, the start-up probe and its fail-closed verdict, and `SandboxIsolationError`.
 - `src/index.ts`: the public API. Anything exported here is public; change it only when the issue asks.
 - Tests: `test/`, using `node:test`. `isolation.test.ts` runs only on macOS and proves the isolation table against real Seatbelt, using temporary fixture dirs; the rest are unit tests that run anywhere.
 - Docs: `README.md`, `THREAT_MODEL.md`, `SECURITY.md`, `CHANGELOG.md`.
