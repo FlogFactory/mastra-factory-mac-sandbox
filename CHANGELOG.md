@@ -4,6 +4,7 @@ All notable changes to this package. It follows [Semantic Versioning](https://se
 
 ## Unreleased
 
+- Security fix: `destroy()` moves the sandbox's private `HOME` and `TMPDIR` to a path commands can't write before deleting them, so a process left over from a command can't steer the delete outside the session.
 - Security fix (`pnpmSeed`): when re-seeding, the host no longer clones or recursively deletes inside the session's `.pnpm`, which sandboxed commands can write. Trees are built and deleted in the session root and only renamed in or out.
 
 ## 0.3.5 (2026-12-04)

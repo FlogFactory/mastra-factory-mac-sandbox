@@ -5,9 +5,9 @@
  */
 import { describe, test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { SeatbeltSandbox, SandboxIsolationError, ResourceLimiter, shq } from '../src/index.ts';
 
@@ -195,6 +195,27 @@ describe('Seatbelt isolation (macOS)', { skip: skipReason }, () => {
     assert.equal(r.success, false);
     assert.equal(r.timedOut, true);
     assert.ok(r.executionTimeMs! < 10_000);
+  });
+
+  test('destroy() moves the private dirs out of reach before deleting them', async () => {
+    // A left-over process keeps its write grant on the old path, so nothing may be deleted there.
+    const own = new SeatbeltSandbox({ sessionId: 'retire', root: join(dir, 'sandboxes') });
+    // A file in a read-only dir survives the delete, which shows where the delete happened.
+    const r = await own.executeCommand('/bin/sh', ['-c', 'mkdir "$HOME/d" && echo x > "$HOME/d/f" && chmod 500 "$HOME/d" && printf %s "$HOME"']);
+    assert.equal(r.exitCode, 0, r.stderr);
+    const privateRoot = dirname(r.stdout);
+    await own.destroy();
+    const left = readdirSync(dirname(privateRoot)).filter((n) => n.startsWith(`${basename(privateRoot)}.retired-`));
+    const moved = left.map((n) => join(dirname(privateRoot), n));
+    try {
+      assert.equal(existsSync(privateRoot), false, 'deleted in place');
+      assert.equal(moved.length, 1);
+    } finally {
+      for (const m of moved) {
+        chmodSync(join(m, 'x', 'home', 'd'), 0o700);
+        rmSync(m, { recursive: true, force: true });
+      }
+    }
   });
 
   test('start fails closed when a deny path is readable from inside', async () => {

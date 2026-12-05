@@ -17,6 +17,7 @@ import type { CommandResult, ExecuteCommandOptions, ProviderStatus } from '@mast
 import { createSandbox, type MountConfig, type Sandbox } from '@ai-hero/sandcastle';
 import { seatbelt } from '@ai-hero/sandcastle/sandboxes/seatbelt';
 import type { ExecutionLimiter } from './limiter.ts';
+import { privateRootOf, retirePrivateDirs } from './private-dirs.ts';
 import { buildCommandScript, buildEnvExports, buildReadProbeScript, pickEnv, safeId, shq } from './script.ts';
 import { seedBrowsersCopy, seedPnpmCopy, type SeedResult } from './seed.ts';
 
@@ -127,6 +128,7 @@ export class SeatbeltSandbox extends MastraSandbox {
   readonly #pnpmSeed?: string;
   readonly #browserSeed?: string;
   #sb?: Sandbox;
+  #privateRoot?: string;
 
   /** Cheap and side-effect free, as Factory requires: nothing touches disk until start(). */
   constructor(o: SeatbeltSandboxOptions) {
@@ -256,6 +258,9 @@ export class SeatbeltSandbox extends MastraSandbox {
     });
     try {
       await this.#verifyDenyRead(sb);
+      // Asked before any session command has run, so nothing can have influenced the answer.
+      const home = await sb.exec(`/bin/bash --norc -c ${shq('printf %s "$HOME"')}`, { stdin: '' });
+      this.#privateRoot = privateRootOf(home.stdout);
     } catch (err) {
       await sb.close().catch(() => undefined);
       this.status = 'error';
@@ -319,7 +324,10 @@ export class SeatbeltSandbox extends MastraSandbox {
 
   async destroy(): Promise<void> {
     if (this.#sb) {
+      // Before close(), which deletes the private dirs where they are.
+      const remove = await retirePrivateDirs(this.#privateRoot!);
       const res = await this.#sb.close();
+      await remove();
       this.preservedWorktreePath = res?.preservedWorktreePath;
       this.#sb = undefined;
     }
