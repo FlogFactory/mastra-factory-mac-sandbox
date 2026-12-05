@@ -1,12 +1,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, cpSync, existsSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { cloneTree, seedPnpmCopy } from '../src/seed.ts';
+import { cloneTree, pnpmSeed } from '../src/seed.ts';
 import { SandboxIsolationError, SeatbeltSandbox } from '../src/sandbox.ts';
 
 const skip = process.platform === 'darwin' ? false : 'APFS clones are macOS only';
+
+/** Stands in for `cloneTree`, so the publish, retry, mount and env rules run on any OS. */
+const copyTree = (src: string, dst: string) => cpSync(src, dst, { recursive: true, errorOnExist: true, force: false });
 
 function fixture() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mfms-seed-')));
@@ -14,7 +17,11 @@ function fixture() {
   for (const sub of ['store/v11/files/00', 'cache/v12/metadata']) mkdirSync(join(seed, sub), { recursive: true });
   writeFileSync(join(seed, 'store/v11/files/00/pkg'), 'package bytes');
   writeFileSync(join(seed, 'cache/v12/metadata/left-pad.jsonl'), '{}');
-  return { dir, seed, done: () => rmSync(dir, { recursive: true, force: true }) };
+  const sessionRoot = join(dir, 'session');
+  mkdirSync(join(sessionRoot, '.git', 'info'), { recursive: true });
+  const copy = join(sessionRoot, '.pnpm');
+  const make = (hostDir = seed) => pnpmSeed(hostDir, { sessionRoot, denyRead: [], clone: copyTree });
+  return { dir, seed, sessionRoot, copy, make, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('cloneTree clones a whole directory tree, and the copy is independent', { skip }, () => {
@@ -42,70 +49,102 @@ test('cloneTree refuses to overwrite and reports a missing source', { skip }, ()
   }
 });
 
-test('seedPnpmCopy clones store and cache once, and keeps an existing copy', { skip }, () => {
+test('creating a pnpm seed validates the path and leaves the disk untouched', () => {
   const f = fixture();
   try {
-    const copy = join(f.dir, 'session', '.pnpm');
-    assert.deepEqual(seedPnpmCopy(f.seed, copy), { seeded: true });
-    assert.equal(readFileSync(join(copy, 'store/v11/files/00/pkg'), 'utf8'), 'package bytes');
-    assert.ok(statSync(join(copy, 'cache/v12/metadata/left-pad.jsonl')).isFile());
+    const options = { sessionRoot: join(f.dir, 'untouched'), denyRead: [join(f.dir, 'secrets')] };
+    assert.throws(
+      () => pnpmSeed('seed', options),
+      (err: Error) => err.constructor === Error && err.message === 'pnpmSeed must be absolute: seed',
+    );
+    // Neither inside a deny path nor holding one.
+    for (const bad of [join(f.dir, 'secrets', 'seed'), f.dir]) {
+      assert.throws(
+        () => pnpmSeed(bad, options),
+        (err: Error) =>
+          err instanceof SandboxIsolationError && err.message === `pnpmSeed ${bad} overlaps deny path ${join(f.dir, 'secrets')}`,
+      );
+    }
+    pnpmSeed(f.seed, options);
+    assert.equal(existsSync(options.sessionRoot), false);
+  } finally {
+    f.done();
+  }
+});
+
+test('prepare clones store and cache once, and keeps an existing copy', () => {
+  const f = fixture();
+  try {
+    const expected = {
+      mounts: [{ hostPath: f.copy, sandboxPath: f.copy }],
+      env: { pnpm_config_store_dir: join(f.copy, 'store'), pnpm_config_cache_dir: join(f.copy, 'cache') },
+    };
+    assert.deepEqual(f.make().prepare(), { ...expected, result: { seeded: true } });
+    assert.equal(readFileSync(join(f.copy, 'store/v11/files/00/pkg'), 'utf8'), 'package bytes');
+    assert.ok(statSync(join(f.copy, 'cache/v12/metadata/left-pad.jsonl')).isFile());
     // A restarted session keeps what it already has, including packages it added itself.
-    writeFileSync(join(copy, 'store/mine'), 'x');
-    assert.deepEqual(seedPnpmCopy(f.seed, copy), { seeded: false, reason: 'already present' });
-    assert.equal(readFileSync(join(copy, 'store/mine'), 'utf8'), 'x');
+    writeFileSync(join(f.copy, 'store/mine'), 'x');
+    assert.deepEqual(f.make().prepare(), { ...expected, result: { seeded: false, reason: 'already present' } });
+    assert.equal(readFileSync(join(f.copy, 'store/mine'), 'utf8'), 'x');
+    // The copy stays out of the session root's `git status`, listed once.
+    assert.equal(readFileSync(join(f.sessionRoot, '.git/info/exclude'), 'utf8'), '/.pnpm/\n');
   } finally {
     f.done();
   }
 });
 
-test('without a usable seed, seedPnpmCopy leaves empty dirs and says why', { skip }, () => {
+test('without a usable seed the copy is empty dirs, still mounted and named, with one warning', (t) => {
   const f = fixture();
   try {
-    const copy = join(f.dir, 'session', '.pnpm');
-    const r = seedPnpmCopy(join(f.dir, 'no-seed-yet'), copy);
-    assert.equal(r.seeded, false);
-    assert.match(r.reason!, /no-seed-yet/);
-    assert.ok(statSync(join(copy, 'store')).isDirectory());
-    assert.ok(statSync(join(copy, 'cache')).isDirectory());
+    const warn = t.mock.method(console, 'warn', () => undefined);
+    const missing = join(f.dir, 'no-seed-yet');
+    const p = f.make(missing).prepare();
+    assert.equal(p.result.seeded, false);
+    assert.match(p.result.reason!, /^unseeded: .*no-seed-yet/);
+    assert.deepEqual(readdirSync(join(f.copy, 'store')), []);
+    assert.deepEqual(readdirSync(join(f.copy, 'cache')), []);
+    assert.deepEqual(p.mounts, [{ hostPath: f.copy, sandboxPath: f.copy }]);
+    assert.equal(p.env.pnpm_config_store_dir, join(f.copy, 'store'));
+    assert.deepEqual(warn.mock.calls.map((c) => c.arguments), [[`pnpmSeed ${missing}: ${p.result.reason}`]]);
   } finally {
     f.done();
   }
 });
 
-test('a subtree the seed could not provide is retried on the next start', { skip }, () => {
+test('a subtree the seed could not provide is retried on the next start', (t) => {
   const f = fixture();
   try {
-    const copy = join(f.dir, 'session', '.pnpm');
+    t.mock.method(console, 'warn', () => undefined);
     // The seed has no store yet: the cache seeds, the store is reported and left empty.
     rmSync(join(f.seed, 'store'), { recursive: true, force: true });
-    const first = seedPnpmCopy(f.seed, copy);
+    const first = f.make().prepare().result;
     assert.equal(first.seeded, true);
-    assert.match(first.reason!, /store/);
-    assert.deepEqual(readdirSync(join(copy, 'store')), []);
+    assert.match(first.reason!, /^unseeded: store: /);
+    assert.deepEqual(readdirSync(join(f.copy, 'store')), []);
+    assert.equal(existsSync(join(f.copy, 'store.partial')), false);
     // The session installs while the store was missing, so its copy holds real data.
-    writeFileSync(join(copy, 'cache/session-file'), 'kept');
+    writeFileSync(join(f.copy, 'cache/session-file'), 'kept');
     // The seed is filled, the session restarts: the store is cloned, the cache is left alone.
     mkdirSync(join(f.seed, 'store/v11/files/00'), { recursive: true });
     writeFileSync(join(f.seed, 'store/v11/files/00/pkg'), 'package bytes');
-    assert.deepEqual(seedPnpmCopy(f.seed, copy), { seeded: true });
-    assert.equal(readFileSync(join(copy, 'store/v11/files/00/pkg'), 'utf8'), 'package bytes');
-    assert.equal(readFileSync(join(copy, 'cache/session-file'), 'utf8'), 'kept');
+    assert.deepEqual(f.make().prepare().result, { seeded: true });
+    assert.equal(readFileSync(join(f.copy, 'store/v11/files/00/pkg'), 'utf8'), 'package bytes');
+    assert.equal(readFileSync(join(f.copy, 'cache/session-file'), 'utf8'), 'kept');
   } finally {
     f.done();
   }
 });
 
-test("a session's own store is never replaced by a later seed", { skip }, () => {
+test("a session's own store is never replaced by a later seed", () => {
   const f = fixture();
   try {
-    const copy = join(f.dir, 'session', '.pnpm');
-    assert.deepEqual(seedPnpmCopy(f.seed, copy), { seeded: true });
-    writeFileSync(join(copy, 'store/mine'), 'x');
+    assert.deepEqual(f.make().prepare().result, { seeded: true });
+    writeFileSync(join(f.copy, 'store/mine'), 'x');
     // The seed is rebuilt with different contents, the session restarts.
     writeFileSync(join(f.seed, 'store/v11/files/00/pkg'), 'different bytes');
-    assert.deepEqual(seedPnpmCopy(f.seed, copy), { seeded: false, reason: 'already present' });
-    assert.equal(readFileSync(join(copy, 'store/mine'), 'utf8'), 'x');
-    assert.equal(readFileSync(join(copy, 'store/v11/files/00/pkg'), 'utf8'), 'package bytes');
+    assert.deepEqual(f.make().prepare().result, { seeded: false, reason: 'already present' });
+    assert.equal(readFileSync(join(f.copy, 'store/mine'), 'utf8'), 'x');
+    assert.equal(readFileSync(join(f.copy, 'store/v11/files/00/pkg'), 'utf8'), 'package bytes');
   } finally {
     f.done();
   }
