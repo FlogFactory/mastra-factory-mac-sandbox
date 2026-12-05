@@ -4,10 +4,11 @@
  * the session copy. Sessions write at most their copy; nothing flows back into the seed.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { MountConfig } from '@ai-hero/sandcastle';
 import { refuseSeedOverlap } from './deny-read.ts';
+import type { SeedName, SessionRoot } from './session-root.ts';
 
 /**
  * Clone a directory tree on APFS in one `clonefileat(2)` call: near-instant per file and no extra
@@ -47,8 +48,8 @@ export const BROWSER_MACH_SERVICES = {
 } as const;
 
 export interface SeedOptions {
-  /** The session root, a git repo: the session copy lives in it. */
-  sessionRoot: string;
+  /** The session whose copy this fills. */
+  session: SessionRoot;
   /** Paths the seed must neither be inside nor hold. */
   denyRead: readonly string[];
   /** Test seam; the default is `cloneTree`, which only works on macOS. */
@@ -63,11 +64,9 @@ export interface PreparedSeed {
   result: SeedResult;
 }
 
-type SeedName = 'pnpmSeed' | 'browserSeed';
-
 export interface Seed {
   readonly name: SeedName;
-  /** Clone what the session copy lacks, and say how to use it. The session root must exist. */
+  /** Clone what the session copy lacks, and say how to use it. The session root must be created. */
   prepare(): PreparedSeed;
 }
 
@@ -77,7 +76,7 @@ export interface Seed {
  * downloads as usual. Each subtree is retried on its own.
  */
 export function pnpmSeed(hostDir: string, options: SeedOptions): Seed {
-  return createSeed('pnpmSeed', '.pnpm', hostDir, options, (copy, clone) => {
+  return createSeed('pnpmSeed', hostDir, options, (copy, clone) => {
     mkdirSync(copy, { recursive: true });
     const parts = ['cache', 'store'].map((sub) => ({ sub, target: join(copy, sub) }));
     const result = fill(hostDir, parts, clone);
@@ -96,7 +95,7 @@ export function pnpmSeed(hostDir: string, options: SeedOptions): Seed {
  * on, instead of downloading one.
  */
 export function browserSeed(hostDir: string, options: SeedOptions): Seed {
-  return createSeed('browserSeed', '.browsers', hostDir, options, (copy, clone) => {
+  return createSeed('browserSeed', hostDir, options, (copy, clone) => {
     const result = fill(hostDir, [{ sub: 'browsers', target: copy }], clone);
     const env: Record<string, string> = { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' };
     // A restarted session already has its copy; it is just as usable as a fresh clone.
@@ -116,9 +115,8 @@ export function browserSeed(hostDir: string, options: SeedOptions): Seed {
 /** What every seed does the same way; `rules` is what differs. */
 function createSeed(
   name: SeedName,
-  copyName: string,
   hostDir: string,
-  { sessionRoot, denyRead, clone = cloneTree }: SeedOptions,
+  { session, denyRead, clone = cloneTree }: SeedOptions,
   rules: (copy: string, clone: (src: string, dst: string) => void) => PreparedSeed,
 ): Seed {
   if (!isAbsolute(hostDir)) throw new Error(`${name} must be absolute: ${hostDir}`);
@@ -126,8 +124,8 @@ function createSeed(
   return {
     name,
     prepare() {
-      excludeFromSessionRoot(sessionRoot, `/${copyName}/`);
-      const prepared = rules(join(sessionRoot, copyName), clone);
+      session.excludeCopy(name);
+      const prepared = rules(session.copies[name], clone);
       // A configured seed that did not seed is the operator's problem, not the session's: say so
       // once instead of letting the session run cold without a trace.
       const { reason } = prepared.result;
@@ -135,12 +133,6 @@ function createSeed(
       return prepared;
     },
   };
-}
-
-/** Keep a session-internal dir out of `git status` in the session root. */
-function excludeFromSessionRoot(sessionRoot: string, pattern: string): void {
-  const exclude = join(sessionRoot, '.git', 'info', 'exclude');
-  if (!(existsSync(exclude) && readFileSync(exclude, 'utf8').includes(pattern))) appendFileSync(exclude, `${pattern}\n`);
 }
 
 /**

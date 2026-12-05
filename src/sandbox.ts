@@ -8,18 +8,17 @@
  * private HOME and TMPDIR. On start, the sandbox also proves that every configured deny path is
  * unreadable from inside, and refuses to start if one is not.
  */
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { MastraSandbox } from '@mastra/core/workspace';
 import type { CommandResult, ExecuteCommandOptions, ProviderStatus } from '@mastra/core/workspace';
 import { createSandbox, type MountConfig, type Sandbox } from '@ai-hero/sandcastle';
 import { seatbelt } from '@ai-hero/sandcastle/sandboxes/seatbelt';
-import { denyReadList, proveUnreadable, real } from './deny-read.ts';
+import { denyReadList, proveUnreadable } from './deny-read.ts';
 import type { ExecutionLimiter } from './limiter.ts';
-import { buildCommandScript, buildEnvExports, pickEnv, safeId, shq } from './script.ts';
+import { buildCommandScript, buildEnvExports, pickEnv, shq } from './script.ts';
 import { browserSeed, pnpmSeed, type PreparedSeed, type Seed, type SeedResult } from './seed.ts';
+import { sessionRoot, type SessionRoot } from './session-root.ts';
 
 export { defaultDenyRead, SandboxIsolationError } from './deny-read.ts';
 export { BROWSER_MACH_SERVICES } from './seed.ts';
@@ -80,11 +79,7 @@ export class SeatbeltSandbox extends MastraSandbox {
   /** Set by destroy() when Sandcastle kept the worktree (it had uncommitted changes). */
   preservedWorktreePath?: string;
 
-  readonly #sessionRoot: string;
-
-  get #branch(): string {
-    return `session/${safeId(this.id)}`;
-  }
+  readonly #session: SessionRoot;
   readonly #timeoutMs: number;
   readonly #env: Record<string, string>;
   readonly #denyRead: string[];
@@ -99,17 +94,17 @@ export class SeatbeltSandbox extends MastraSandbox {
     super({ name: 'seatbelt' });
     this.id = o.sessionId;
     const root = resolve(o.root ?? DEFAULT_ROOT);
-    this.#sessionRoot = join(root, safeId(o.sessionId));
+    this.#session = sessionRoot(root, o.sessionId);
     // Factory roots the session (and `submit_plan`) on the working directory it sees when it builds
     // the workspace, which is before start(). Announce Sandcastle's worktree path now; start()
     // checks Sandcastle used it.
-    this.setWorkingDirectory(join(this.#sessionRoot, '.sandcastle', 'worktrees', this.#branch.replaceAll('/', '-')));
+    this.setWorkingDirectory(this.#session.worktreePath);
     this.#timeoutMs = o.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
     if (!(this.#timeoutMs > 0)) throw new Error('commandTimeoutMs must be positive');
     this.#env = { ...DEFAULT_ENV, ...pickEnv(o.passEnv ?? [], process.env), ...o.env };
     this.#limiter = o.limiter;
     this.#denyRead = denyReadList({ root, factoryDirs: o.factoryDirs, denyRead: o.denyRead });
-    const seedOptions = { sessionRoot: this.#sessionRoot, denyRead: this.#denyRead };
+    const seedOptions = { session: this.#session, denyRead: this.#denyRead };
     if (o.pnpmSeed !== undefined) this.#seeds.push(pnpmSeed(o.pnpmSeed, seedOptions));
     if (o.browserSeed !== undefined) this.#seeds.push(browserSeed(o.browserSeed, seedOptions));
   }
@@ -127,7 +122,7 @@ export class SeatbeltSandbox extends MastraSandbox {
   }
 
   get sessionRoot(): string {
-    return this.#sessionRoot;
+    return this.#session.path;
   }
 
   /** The paths start() proves unreadable. */
@@ -137,16 +132,7 @@ export class SeatbeltSandbox extends MastraSandbox {
 
   async start(): Promise<void> {
     if (this.#sb) return;
-    mkdirSync(this.#sessionRoot, { recursive: true });
-    const git = (...a: string[]) =>
-      execFileSync('git', a, { cwd: this.#sessionRoot, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
-    if (!existsSync(join(this.#sessionRoot, '.git'))) {
-      git('init', '-q', '-b', 'main');
-      // Agent commits must not inherit the server user's global commit signing.
-      git('config', 'commit.gpgsign', 'false');
-      git('-c', 'user.name=factory-sandbox', '-c', 'user.email=sandbox@localhost.invalid', '-c', 'commit.gpgsign=false',
-        'commit', '-q', '--allow-empty', '-m', 'session root');
-    }
+    this.#session.create();
     const mounts: MountConfig[] = [];
     let machServices: PreparedSeed['machServices'];
     const seedEnv: Record<string, string> = {};
@@ -164,8 +150,8 @@ export class SeatbeltSandbox extends MastraSandbox {
     }
     this.#seedEnv = seedEnv;
     const sb = await createSandbox({
-      cwd: this.#sessionRoot,
-      branch: this.#branch,
+      cwd: this.#session.path,
+      branch: this.#session.branch,
       sandbox: seatbelt({ mounts, machServices }),
     });
     try {
@@ -175,13 +161,11 @@ export class SeatbeltSandbox extends MastraSandbox {
       this.status = 'error';
       throw err;
     }
-    const announced = this.workingDirectory!;
-    // `real()` falls back to `resolve()` for a missing path, so a worktree that landed elsewhere
-    // still closes `sb` and reports where Sandcastle put it instead of throwing ENOENT.
-    if (realpathSync(sb.worktreePath) !== real(announced)) {
+    const mismatch = this.#session.worktreeMismatch(sb.worktreePath, this.workingDirectory!);
+    if (mismatch) {
       await sb.close().catch(() => undefined);
       this.status = 'error';
-      throw new Error(`Sandcastle made the worktree at ${sb.worktreePath}, not the announced ${announced}`);
+      throw mismatch;
     }
     this.#sb = sb;
     this.status = 'running';
