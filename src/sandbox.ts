@@ -11,28 +11,22 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { MastraSandbox } from '@mastra/core/workspace';
 import type { CommandResult, ExecuteCommandOptions, ProviderStatus } from '@mastra/core/workspace';
 import { createSandbox, type MountConfig, type Sandbox } from '@ai-hero/sandcastle';
 import { seatbelt } from '@ai-hero/sandcastle/sandboxes/seatbelt';
+import { denyReadList, proveUnreadable, real } from './deny-read.ts';
 import type { ExecutionLimiter } from './limiter.ts';
-import { real, SandboxIsolationError, within } from './paths.ts';
-import { buildCommandScript, buildEnvExports, buildReadProbeScript, pickEnv, safeId, shq } from './script.ts';
+import { buildCommandScript, buildEnvExports, pickEnv, safeId, shq } from './script.ts';
 import { browserSeed, pnpmSeed, type PreparedSeed, type Seed, type SeedResult } from './seed.ts';
 
-export { SandboxIsolationError } from './paths.ts';
+export { defaultDenyRead, SandboxIsolationError } from './deny-read.ts';
 export { BROWSER_MACH_SERVICES } from './seed.ts';
 
 export const DEFAULT_ROOT = join(homedir(), '.factory-sandboxes');
 export const DEFAULT_COMMAND_TIMEOUT_MS = 15 * 60_000;
 export const DEFAULT_ENV: Readonly<Record<string, string>> = { LANG: 'en_US.UTF-8', GIT_TERMINAL_PROMPT: '0' };
-
-/** Credential stores in the server user's home that the sandbox must never read. */
-export function defaultDenyRead(home = homedir()): string[] {
-  return ['.ssh', '.aws', '.gnupg', '.netrc', '.npmrc', '.docker', '.kube', '.config/gh', '.config/gcloud']
-    .map((p) => join(home, p));
-}
 
 export interface SeatbeltSandboxOptions {
   /** Factory's session id; also the sandbox id. */
@@ -114,16 +108,7 @@ export class SeatbeltSandbox extends MastraSandbox {
     if (!(this.#timeoutMs > 0)) throw new Error('commandTimeoutMs must be positive');
     this.#env = { ...DEFAULT_ENV, ...pickEnv(o.passEnv ?? [], process.env), ...o.env };
     this.#limiter = o.limiter;
-    const deny = [...defaultDenyRead(), join(process.cwd(), '.env'), ...(o.factoryDirs ?? []), ...(o.denyRead ?? [])];
-    for (const p of deny) {
-      if (!isAbsolute(p)) throw new Error(`deny path must be absolute: ${p}`);
-      const rp = real(p);
-      const rroot = real(root);
-      if (within(rp, rroot) || within(rroot, rp)) {
-        throw new SandboxIsolationError(`sandbox root ${root} overlaps deny path ${p}; put the sandboxes somewhere else`);
-      }
-    }
-    this.#denyRead = [...new Set(deny)];
+    this.#denyRead = denyReadList({ root, factoryDirs: o.factoryDirs, denyRead: o.denyRead });
     const seedOptions = { sessionRoot: this.#sessionRoot, denyRead: this.#denyRead };
     if (o.pnpmSeed !== undefined) this.#seeds.push(pnpmSeed(o.pnpmSeed, seedOptions));
     if (o.browserSeed !== undefined) this.#seeds.push(browserSeed(o.browserSeed, seedOptions));
@@ -184,7 +169,7 @@ export class SeatbeltSandbox extends MastraSandbox {
       sandbox: seatbelt({ mounts, machServices }),
     });
     try {
-      await this.#verifyDenyRead(sb);
+      await proveUnreadable(this.#denyRead, (command, options) => sb.exec(command, options));
     } catch (err) {
       await sb.close().catch(() => undefined);
       this.status = 'error';
@@ -200,18 +185,6 @@ export class SeatbeltSandbox extends MastraSandbox {
     }
     this.#sb = sb;
     this.status = 'running';
-  }
-
-  /** Fail closed: if any deny path is readable from inside, the sandbox doesn't start. */
-  async #verifyDenyRead(sb: Sandbox): Promise<void> {
-    const r = await sb.exec(`/bin/bash --norc -c ${shq(buildReadProbeScript(this.#denyRead))}`, { stdin: '' });
-    const readable = r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
-    if (r.exitCode !== 0 && readable.length === 0 && r.stderr.trim()) {
-      throw new SandboxIsolationError(`deny-path check failed to run: ${r.stderr.trim().slice(0, 300)}`);
-    }
-    if (readable.length > 0) {
-      throw new SandboxIsolationError(`readable from inside the sandbox, refusing to start: ${readable.join(', ')}`);
-    }
   }
 
   async executeCommand(command: string, args: string[] = [], options: ExecuteCommandOptions = {}): Promise<CommandResult> {

@@ -59,16 +59,3 @@ export function pickEnv(names: readonly string[], source: Record<string, string 
   }
   return out;
 }
-
-/**
- * A script that tries to read each path and prints the ones it could read, one per line.
- * Paths that don't exist are skipped. Output is paths only, never contents.
- */
-export function buildReadProbeScript(paths: readonly string[]): string {
-  return paths
-    .map((p) => {
-      const q = shq(p);
-      return `if [ -d ${q} ]; then ls ${q} >/dev/null 2>&1 && echo ${q}; elif [ -e ${q} ]; then head -c 1 ${q} >/dev/null 2>&1 && echo ${q}; fi`;
-    })
-    .join('\n');
-}

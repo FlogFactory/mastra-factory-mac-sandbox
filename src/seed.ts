@@ -7,7 +7,7 @@ import { execFileSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { MountConfig } from '@ai-hero/sandcastle';
-import { real, SandboxIsolationError, within } from './paths.ts';
+import { refuseSeedOverlap } from './deny-read.ts';
 
 /**
  * Clone a directory tree on APFS in one `clonefileat(2)` call: near-instant per file and no extra
@@ -122,12 +122,7 @@ function createSeed(
   rules: (copy: string, clone: (src: string, dst: string) => void) => PreparedSeed,
 ): Seed {
   if (!isAbsolute(hostDir)) throw new Error(`${name} must be absolute: ${hostDir}`);
-  // Sessions get a readable copy of the seed, so it must not be (or hold) anything secret.
-  const rs = real(hostDir);
-  for (const p of denyRead) {
-    const rp = real(p);
-    if (within(rs, rp) || within(rp, rs)) throw new SandboxIsolationError(`${name} ${hostDir} overlaps deny path ${p}`);
-  }
+  refuseSeedOverlap(name, hostDir, denyRead);
   return {
     name,
     prepare() {
