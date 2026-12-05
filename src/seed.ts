@@ -4,7 +4,7 @@
  * the session copy. Sessions write at most their copy; nothing flows back into the seed.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { MountConfig } from '@ai-hero/sandcastle';
 import { real, SandboxIsolationError, within } from './paths.ts';
@@ -79,7 +79,8 @@ export interface Seed {
 export function pnpmSeed(hostDir: string, options: SeedOptions): Seed {
   return createSeed('pnpmSeed', '.pnpm', hostDir, options, (copy, clone) => {
     mkdirSync(copy, { recursive: true });
-    const parts = ['cache', 'store'].map((sub) => ({ sub, target: join(copy, sub) }));
+    // Commands can write the copy, so each subtree is staged beside it, not in it.
+    const parts = ['cache', 'store'].map((sub) => ({ sub, target: join(copy, sub), staged: `${copy}.${sub}.partial` }));
     const result = fill(hostDir, parts, clone);
     return {
       // Writable, and only this session's copy: the seed is never mounted.
@@ -97,7 +98,7 @@ export function pnpmSeed(hostDir: string, options: SeedOptions): Seed {
  */
 export function browserSeed(hostDir: string, options: SeedOptions): Seed {
   return createSeed('browserSeed', '.browsers', hostDir, options, (copy, clone) => {
-    const result = fill(hostDir, [{ sub: 'browsers', target: copy }], clone);
+    const result = fill(hostDir, [{ sub: 'browsers', target: copy, staged: `${copy}.partial` }], clone);
     const env: Record<string, string> = { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' };
     // A restarted session already has its copy; it is just as usable as a fresh clone.
     if (!result.seeded && result.reason !== 'already present') return { mounts: [], env, result };
@@ -152,8 +153,12 @@ function excludeFromSessionRoot(sessionRoot: string, pattern: string): void {
  * Clone `<seedDir>/<sub>` to `target` for each part the session does not have yet. A target with
  * content is kept: a restarted session keeps what it added itself. A target left empty by a failed
  * clone is retried on the next start, and without a usable seed the targets start empty.
+ *
+ * Sandboxed commands can write a pnpm copy, and one that left its process group can still be writing
+ * while this runs, so nothing is cloned or deleted recursively in there. Each `staged` must be in a
+ * dir commands can't write: trees are built and deleted there, and only renamed in or out.
  */
-function fill(seedDir: string, parts: { sub: string; target: string }[], clone: (src: string, dst: string) => void): SeedResult {
+function fill(seedDir: string, parts: { sub: string; target: string; staged: string }[], clone: (src: string, dst: string) => void): SeedResult {
   for (const { target } of parts) mkdirSync(dirname(target), { recursive: true });
 
   // Content means "this dir is the session's now", whether it came from the seed or from the
@@ -172,9 +177,9 @@ function fill(seedDir: string, parts: { sub: string; target: string }[], clone: 
 
   let seeded = false;
   const failures: string[] = [];
-  for (const { sub, target } of pending) {
+  for (const { sub, target, staged } of pending) {
     try {
-      stageAndPublish(join(seed, sub), target, clone);
+      stageAndPublish(join(seed, sub), target, staged, clone);
       seeded = true;
     } catch (err) {
       failures.push(`${sub}: ${(err as Error).message}`);
@@ -183,19 +188,33 @@ function fill(seedDir: string, parts: { sub: string; target: string }[], clone: 
   return failures.length === 0 ? { seeded } : { seeded, reason: `unseeded: ${failures.join('; ')}` };
 }
 
-/** Publish only a complete clone, and only over the empty dir the caller checked. */
-function stageAndPublish(src: string, target: string, clone: (src: string, dst: string) => void): void {
-  const staged = `${target}.partial`;
+/**
+ * Publish only a complete clone, and only over the empty dir the caller checked. `staged` must be
+ * in a dir commands can't write.
+ */
+function stageAndPublish(src: string, target: string, staged: string, clone: (src: string, dst: string) => void): void {
   try {
     rmSync(staged, { recursive: true, force: true });
     clone(src, staged);
-    rmSync(target, { recursive: true, force: true });
+    discard(target, dirname(staged));
     renameSync(staged, target);
   } catch (err) {
     rmSync(staged, { recursive: true, force: true });
     mkdirSync(target, { recursive: true });
     throw err;
   }
+}
+
+/**
+ * Delete `path`, which a sandboxed command may be changing. A recursive delete in place can be
+ * steered outside by swapping a dir for a symlink mid-walk (Node 22's `rmSync` follows it), so
+ * rename it into `hostDir` first: commands can't reach it there.
+ */
+function discard(path: string, hostDir: string): void {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return;
+  const trash = mkdtempSync(join(hostDir, '.discard-'));
+  renameSync(path, join(trash, 'x'));
+  rmSync(trash, { recursive: true, force: true });
 }
 
 /** True when the path is missing or an empty directory. */
