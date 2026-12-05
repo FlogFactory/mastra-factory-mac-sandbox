@@ -4,7 +4,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { chmodSync, mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { defaultDenyRead, denyReadList, proveUnreadable, refuseSeedOverlap, SandboxIsolationError, type CommandRunner } from '../src/deny-read.ts';
+import { defaultDenyRead, denyReadList, proveUnreadable, refuseSeedOverlap, SandboxIsolationError } from '../src/deny-read.ts';
+import type { CommandRunner } from '../src/command-run.ts';
 import { shq } from '../src/script.ts';
 
 const root = '/definitely/not/here/sandboxes';

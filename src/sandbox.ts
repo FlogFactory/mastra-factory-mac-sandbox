@@ -14,9 +14,10 @@ import { MastraSandbox } from '@mastra/core/workspace';
 import type { CommandResult, ExecuteCommandOptions, ProviderStatus } from '@mastra/core/workspace';
 import { createSandbox, type MountConfig, type Sandbox } from '@ai-hero/sandcastle';
 import { seatbelt } from '@ai-hero/sandcastle/sandboxes/seatbelt';
+import { runCommand } from './command-run.ts';
 import { denyReadList, proveUnreadable } from './deny-read.ts';
 import type { ExecutionLimiter } from './limiter.ts';
-import { buildCommandScript, buildEnvExports, pickEnv, shq } from './script.ts';
+import { pickEnv } from './script.ts';
 import { browserSeed, pnpmSeed, type PreparedSeed, type Seed, type SeedResult } from './seed.ts';
 import { sessionRoot, type SessionRoot } from './session-root.ts';
 
@@ -177,24 +178,21 @@ export class SeatbeltSandbox extends MastraSandbox {
     // Static env, then Factory's runtime env, then this command's env (e.g. a short-lived GH_TOKEN).
     const env = { ...this.#env, ...this.#seedEnv, ...this.getEnv(), ...(options.env ?? {}) };
     const limitMs = Math.min(options.timeout ?? this.#timeoutMs, this.#timeoutMs);
-    const secs = Math.max(1, Math.ceil(limitMs / 1000));
     const lease = await this.#limiter?.acquire({
       holderId: `session:${this.id}`,
       label: `${command} ${args.join(' ')}`.slice(0, 200),
       priority: 50,
       signal: options.abortSignal,
     });
-    const t = Date.now();
     try {
-      const r = await sb.exec(`/bin/bash --norc -c ${shq(buildCommandScript(command, args, secs))}`, {
+      return await runCommand((line, execOptions) => sb.exec(line, execOptions), {
+        command,
+        args,
+        env,
         cwd: options.cwd ?? this.workingDirectory,
-        stdin: buildEnvExports(env) + '\n',
-        onLine: options.onStdout ? (line: string) => options.onStdout!(line + '\n') : undefined,
+        limitMs,
+        onStdout: options.onStdout,
       });
-      const ms = Date.now() - t;
-      // A command killed by the alarm comes back as a plain non-zero exit; infer it from elapsed time.
-      const timedOut = r.exitCode !== 0 && ms >= secs * 1000;
-      return { success: r.exitCode === 0, exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, executionTimeMs: ms, timedOut, command, args };
     } finally {
       lease?.release();
     }

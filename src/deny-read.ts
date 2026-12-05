@@ -5,6 +5,7 @@
 import { realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, join, resolve, sep } from 'node:path';
+import { runScript, type CommandRunner } from './command-run.ts';
 import { shq } from './script.ts';
 
 export class SandboxIsolationError extends Error {
@@ -62,15 +63,9 @@ export function refuseSeedOverlap(name: string, hostDir: string, denyRead: reado
   }
 }
 
-/** Runs a shell command where the sandbox's commands run; in production, Sandcastle's `exec`. */
-export type CommandRunner = (
-  command: string,
-  options: { stdin: string },
-) => Promise<{ stdout: string; stderr: string; exitCode: number }>;
-
 /** Fail closed: throws if any deny path is readable through `run`, or the check could not run. */
 export async function proveUnreadable(paths: readonly string[], run: CommandRunner): Promise<void> {
-  const r = await run(`/bin/bash --norc -c ${shq(probeScript(paths))}`, { stdin: '' });
+  const r = await runScript(run, probeScript(paths), { stdin: '' });
   const readable = r.stdout.split('\n').map((l) => l.trim()).filter(Boolean);
   if (r.exitCode !== 0 && readable.length === 0 && r.stderr.trim()) {
     throw new SandboxIsolationError(`deny-path check failed to run: ${r.stderr.trim().slice(0, 300)}`);
