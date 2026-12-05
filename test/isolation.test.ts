@@ -5,9 +5,9 @@
  */
 import { describe, test, before, after, mock } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { SeatbeltSandbox, SandboxIsolationError, ResourceLimiter, shq } from '../src/index.ts';
 
@@ -195,6 +195,27 @@ describe('Seatbelt isolation (macOS)', { skip: skipReason }, () => {
     assert.equal(r.success, false);
     assert.equal(r.timedOut, true);
     assert.ok(r.executionTimeMs! < 10_000);
+  });
+
+  test('destroy() moves the private dirs out of reach before deleting them', async () => {
+    // A left-over process keeps its write grant on the old path, so nothing may be deleted there.
+    const own = new SeatbeltSandbox({ sessionId: 'retire', root: join(dir, 'sandboxes') });
+    // A file in a read-only dir survives the delete, which shows where the delete happened.
+    const r = await own.executeCommand('/bin/sh', ['-c', 'mkdir "$HOME/d" && echo x > "$HOME/d/f" && chmod 500 "$HOME/d" && printf %s "$HOME"']);
+    assert.equal(r.exitCode, 0, r.stderr);
+    const privateRoot = dirname(r.stdout);
+    await own.destroy();
+    const left = readdirSync(dirname(privateRoot)).filter((n) => n.startsWith(`${basename(privateRoot)}.retired-`));
+    const moved = left.map((n) => join(dirname(privateRoot), n));
+    try {
+      assert.equal(existsSync(privateRoot), false, 'deleted in place');
+      assert.equal(moved.length, 1);
+    } finally {
+      for (const m of moved) {
+        chmodSync(join(m, 'x', 'home', 'd'), 0o700);
+        rmSync(m, { recursive: true, force: true });
+      }
+    }
   });
 
   test('start fails closed when a deny path is readable from inside', async () => {
@@ -441,6 +462,44 @@ describe('pnpm seed (macOS)', { skip: skipReason }, () => {
     sb = new SeatbeltSandbox({ sessionId: 'seeded', root: join(dir, 'sandboxes'), pnpmSeed: seed });
     await sb.start();
     assert.equal((await sh('cat "$pnpm_config_store_dir/added"')).stdout, 'x\n');
+  });
+
+  test('the host never deletes in place inside the session copy when it re-seeds', async () => {
+    // A command that outlives its process group could swap a dir for a symlink while the host walks
+    // it, steering a recursive delete outside the session. So the host must not walk the copy.
+    const opts = { sessionId: 'reseed', root: join(dir, 'sandboxes'), pnpmSeed: seed };
+    const first = new SeatbeltSandbox(opts);
+    const copy = join(first.sessionRoot, '.pnpm');
+    let again: SeatbeltSandbox | undefined;
+    try {
+      const planted = await first.executeCommand('/bin/sh', ['-c', 'mkdir "$C/store.partial" && echo x > "$C/store.partial/marker" && rm -rf "$C/store/"*'], { env: { C: copy } });
+      assert.equal(planted.exitCode, 0, planted.stderr);
+      await first.destroy();
+      again = new SeatbeltSandbox(opts);
+      await again.start();
+      assert.equal(again.pnpmSeedResult?.seeded, true);
+      assert.ok(existsSync(join(copy, 'store.partial', 'marker')), 'the host deleted inside the writable copy');
+    } finally {
+      await first.destroy();
+      await again?.destroy();
+    }
+  });
+
+  test("a command can't replace a mounted dir, or the exclude file the host appends to, with a symlink", async () => {
+    const outside = join(dir, 'outside');
+    mkdirSync(outside, { recursive: true });
+    const root = sb.sessionRoot;
+    // 488 is renameatx_np; flag 2 is RENAME_SWAP, which replaces a path without removing it first.
+    const attack = `ln -sfn "$O" "$TMPDIR/l"
+      for p in "$R/.pnpm" "$R/.git/info" "$R/.git/info/exclude"; do
+        /usr/bin/perl -e 'syscall(488, -2, $ARGV[0], -2, $ARGV[1], 2) == 0 or exit 1' "$TMPDIR/l" "$p" && echo "swapped $p"
+        mv "$p" "$TMPDIR/moved" 2>/dev/null && echo "moved $p"
+      done; true`;
+    const r = await sb.executeCommand('/bin/sh', ['-c', attack], { env: { O: outside, R: root } });
+    assert.equal(r.exitCode, 0, r.stderr);
+    assert.equal(r.stdout, '');
+    for (const p of ['.pnpm', '.git/info']) assert.ok(lstatSync(join(root, p)).isDirectory(), p);
+    assert.ok(lstatSync(join(root, '.git', 'info', 'exclude')).isFile());
   });
 
   test('a seed inside a deny path is refused', () => {

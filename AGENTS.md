@@ -7,6 +7,7 @@
 - `src/sandbox.ts`: `SeatbeltSandbox`, the `MastraSandbox` that runs every command through Sandcastle's Seatbelt provider.
 - `src/factory.ts`: `seatbeltFactorySandbox()`, the one-call Factory `sandbox` callback.
 - `src/limiter.ts`: the `ExecutionLimiter` interface and the in-process `ResourceLimiter` (memory, disk, load admission).
+- `src/private-dirs.ts`: moves Sandcastle's private `HOME` and `TMPDIR` out of commands' reach before they are deleted.
 - `src/script.ts`: pure helpers that build the bash script and env exports.
 - `src/seed.ts`: everything one seed needs (`pnpmSeed`, `browserSeed`): path validation, the one-call APFS clone of a host-filled directory into a session, and the mounts, env and Mach services that follow.
 - `src/deny-read.ts`: the deny-read policy: default deny paths, real-path resolution, overlap refusal, the start-up probe and its fail-closed verdict, and `SandboxIsolationError`.
