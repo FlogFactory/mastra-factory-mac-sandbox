@@ -63,7 +63,7 @@ The owner releases; agents don't push tags or publish. A release PR only bumps `
 
 ## Dependency updates
 
-Dependabot opens weekly PRs (`.github/dependabot.yml`): `@ai-hero/sandcastle` on its own, the `@mastra/*` packages together, TypeScript tooling together, and GitHub Actions together. `peerDependencies` ranges are a compatibility promise: a Mastra update must not narrow them, and they're widened deliberately when a new Mastra major is supported. A `@ai-hero/sandcastle` bump changes what users install, so it needs a CHANGELOG entry and a patch release.
+Dependabot checks npm daily and GitHub Actions weekly, skipping releases under 7 days old (`.github/dependabot.yml`), and opens PRs for `@ai-hero/sandcastle` on its own, the `@mastra/*` packages together, TypeScript tooling together, and GitHub Actions together. `peerDependencies` ranges are a compatibility promise: a Mastra update must not narrow them, and they're widened deliberately when a new Mastra major is supported. A `@ai-hero/sandcastle` bump changes what users install, so it needs a CHANGELOG entry and a patch release.
 
 ## Pull requests
 

@@ -1,12 +1,14 @@
-# Weekly dependency updates. Every PR runs the required CI jobs, including the real macOS
-# isolation tests, and needs the owner's approval: nothing merges on its own.
+# Dependency updates: npm daily, GitHub Actions weekly. Every PR runs the required CI jobs,
+# including the real macOS isolation tests, and needs the owner's approval: nothing merges
+# on its own.
 version: 2
 updates:
   - package-ecosystem: npm
     directory: /
+    # Daily, so a Sandcastle bump opens as soon as it clears the cooldown instead of waiting
+    # up to a week more for the next scheduled run.
     schedule:
-      interval: weekly
-      day: monday
+      interval: daily
     # Skip versions under a week old: compromised releases are usually pulled within days.
     # Security updates ignore this.
     cooldown:
