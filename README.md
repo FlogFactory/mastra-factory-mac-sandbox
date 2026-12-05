@@ -1,6 +1,6 @@
 # mastra-factory-mac-sandbox
 
-A session sandbox for a self-hosted [Mastra Factory](https://factory.mastra.ai) on a Mac. Every command an agent runs goes through [Sandcastle](https://github.com/ai-hero-dev/sandcastle)'s macOS Seatbelt provider, so agents:
+A session sandbox for a self-hosted [Mastra Factory](https://factory.mastra.ai) on a Mac. Every command an agent runs goes through [Sandcastle](https://github.com/mattpocock/sandcastle)'s macOS Seatbelt provider, so agents:
 
 - write only inside their session's worktree (plus a private `HOME` and `TMPDIR`);
 - get a `mktemp` that works (macOS's own writes to a shared temp dir the sandbox denies), so tools that shell out to it keep working;
