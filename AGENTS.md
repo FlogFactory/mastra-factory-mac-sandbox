@@ -15,7 +15,7 @@
 - `src/deny-read.ts`: the deny-read policy: default deny paths, real-path resolution, overlap refusal, the start-up probe and its fail-closed verdict, and `SandboxIsolationError`.
 - `src/index.ts`: the public API. Anything exported here is public; change it only when the issue asks.
 - Tests: `test/`, using `node:test`. `isolation.test.ts` runs only on macOS and proves the isolation table against real Seatbelt, using temporary fixture dirs; the rest are unit tests that run anywhere.
-- Docs: `README.md`, `THREAT_MODEL.md`, `SECURITY.md`, `CHANGELOG.md`.
+- Docs: `README.md`, `GLOSSARY.md`, `THREAT_MODEL.md`, `SECURITY.md`, `CHANGELOG.md`.
 
 ## Commands
 
