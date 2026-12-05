@@ -9,17 +9,21 @@
  * unreadable from inside, and refuses to start if one is not.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from 'node:fs';
+import { existsSync, mkdirSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { isAbsolute, join, resolve, sep } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { MastraSandbox } from '@mastra/core/workspace';
 import type { CommandResult, ExecuteCommandOptions, ProviderStatus } from '@mastra/core/workspace';
 import { createSandbox, type MountConfig, type Sandbox } from '@ai-hero/sandcastle';
 import { seatbelt } from '@ai-hero/sandcastle/sandboxes/seatbelt';
 import type { ExecutionLimiter } from './limiter.ts';
+import { real, SandboxIsolationError, within } from './paths.ts';
 import { privateRootOf, retirePrivateDirs } from './private-dirs.ts';
 import { buildCommandScript, buildEnvExports, buildReadProbeScript, pickEnv, safeId, shq } from './script.ts';
-import { seedBrowsersCopy, seedPnpmCopy, type SeedResult } from './seed.ts';
+import { browserSeed, pnpmSeed, type PreparedSeed, type Seed, type SeedResult } from './seed.ts';
+
+export { SandboxIsolationError } from './paths.ts';
+export { BROWSER_MACH_SERVICES } from './seed.ts';
 
 export const DEFAULT_ROOT = join(homedir(), '.factory-sandboxes');
 export const DEFAULT_COMMAND_TIMEOUT_MS = 15 * 60_000;
@@ -29,10 +33,6 @@ export const DEFAULT_ENV: Readonly<Record<string, string>> = { LANG: 'en_US.UTF-
 export function defaultDenyRead(home = homedir()): string[] {
   return ['.ssh', '.aws', '.gnupg', '.netrc', '.npmrc', '.docker', '.kube', '.config/gh', '.config/gcloud']
     .map((p) => join(home, p));
-}
-
-export class SandboxIsolationError extends Error {
-  override name = 'SandboxIsolationError';
 }
 
 export interface SeatbeltSandboxOptions {
@@ -74,35 +74,6 @@ export interface SeatbeltSandboxOptions {
   browserSeed?: string;
 }
 
-const within = (p: string, root: string) => p === root || p.startsWith(root.endsWith(sep) ? root : root + sep);
-
-/** Keep a session-internal dir out of `git status` in the session root. */
-function excludeFromSessionRoot(sessionRoot: string, pattern: string): void {
-  const exclude = join(sessionRoot, '.git', 'info', 'exclude');
-  if (!(existsSync(exclude) && readFileSync(exclude, 'utf8').includes(pattern))) appendFileSync(exclude, `${pattern}\n`);
-}
-
-/** Resolve symlinks where the path exists, so checks compare real paths. */
-function real(p: string): string {
-  const abs = resolve(p);
-  try {
-    return realpathSync(abs);
-  } catch {
-    return abs;
-  }
-}
-
-/**
- * The Mach services a seeded headless Chromium needs. Registering is wider (`org.chromium.*`)
- * because Chromium needs it to start; lookup stays on the rendezvous server so a command can't
- * reach other `org.chromium.*` services on the host. `seatbelt()` places these before its own
- * container-engine, XPC and git-control-file denies, so they cannot reopen a protected path.
- */
-export const BROWSER_MACH_SERVICES = {
-  register: ['org.chromium.*'],
-  lookup: ['org.chromium.Chromium.MachPortRendezvousServer.*'],
-} as const;
-
 export class SeatbeltSandbox extends MastraSandbox {
   readonly id: string;
   readonly name = 'seatbelt';
@@ -125,8 +96,9 @@ export class SeatbeltSandbox extends MastraSandbox {
   readonly #env: Record<string, string>;
   readonly #denyRead: string[];
   readonly #limiter?: ExecutionLimiter;
-  readonly #pnpmSeed?: string;
-  readonly #browserSeed?: string;
+  readonly #seeds: Seed[] = [];
+  /** Env the seeds asked for on the last start; it overrides the static env. */
+  #seedEnv: Record<string, string> = {};
   #sb?: Sandbox;
   #privateRoot?: string;
 
@@ -154,45 +126,21 @@ export class SeatbeltSandbox extends MastraSandbox {
       }
     }
     this.#denyRead = [...new Set(deny)];
-    if (o.pnpmSeed !== undefined) {
-      if (!isAbsolute(o.pnpmSeed)) throw new Error(`pnpmSeed must be absolute: ${o.pnpmSeed}`);
-      // Sessions get a readable copy of the seed, so it must not be (or hold) anything secret.
-      const rs = real(o.pnpmSeed);
-      for (const p of this.#denyRead) {
-        const rp = real(p);
-        if (within(rs, rp) || within(rp, rs)) throw new SandboxIsolationError(`pnpmSeed ${o.pnpmSeed} overlaps deny path ${p}`);
-      }
-      this.#pnpmSeed = o.pnpmSeed;
-      const copy = join(this.#sessionRoot, '.pnpm');
-      this.#env.pnpm_config_store_dir = join(copy, 'store');
-      this.#env.pnpm_config_cache_dir = join(copy, 'cache');
-    }
-    if (o.browserSeed !== undefined) {
-      if (!isAbsolute(o.browserSeed)) throw new Error(`browserSeed must be absolute: ${o.browserSeed}`);
-      // Sessions get a readable copy of the seed, so it must not be (or hold) anything secret.
-      const rs = real(o.browserSeed);
-      for (const p of this.#denyRead) {
-        const rp = real(p);
-        if (within(rs, rp) || within(rp, rs)) throw new SandboxIsolationError(`browserSeed ${o.browserSeed} overlaps deny path ${p}`);
-      }
-      this.#browserSeed = o.browserSeed;
-      // Even when the seed turns out to be unusable: Playwright must report a missing browser
-      // instead of downloading one into the session.
-      this.#env.PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD = '1';
-    }
+    const seedOptions = { sessionRoot: this.#sessionRoot, denyRead: this.#denyRead };
+    if (o.pnpmSeed !== undefined) this.#seeds.push(pnpmSeed(o.pnpmSeed, seedOptions));
+    if (o.browserSeed !== undefined) this.#seeds.push(browserSeed(o.browserSeed, seedOptions));
   }
 
-  #pnpmSeedResult?: SeedResult;
-  #browserSeedResult?: SeedResult;
+  readonly #seedResults: Partial<Record<Seed['name'], SeedResult>> = {};
 
   /** Set by start(): whether that start cloned the seed, and why not when it did not. */
   get pnpmSeedResult(): SeedResult | undefined {
-    return this.#pnpmSeedResult;
+    return this.#seedResults.pnpmSeed;
   }
 
   /** Set by start() when `browserSeed` is configured: whether it cloned, and why not. */
   get browserSeedResult(): SeedResult | undefined {
-    return this.#browserSeedResult;
+    return this.#seedResults.browserSeed;
   }
 
   get sessionRoot(): string {
@@ -217,40 +165,21 @@ export class SeatbeltSandbox extends MastraSandbox {
         'commit', '-q', '--allow-empty', '-m', 'session root');
     }
     const mounts: MountConfig[] = [];
-    if (this.#pnpmSeed) {
-      const copy = join(this.#sessionRoot, '.pnpm');
-      excludeFromSessionRoot(this.#sessionRoot, '/.pnpm/');
-      this.#pnpmSeedResult = seedPnpmCopy(this.#pnpmSeed, copy);
-      const seedResult = this.#pnpmSeedResult;
-      // A configured seed that did not seed is the operator's problem, not the session's: say so
-      // once instead of letting the session run cold without a trace.
-      if (seedResult.reason && seedResult.reason !== 'already present') {
-        console.warn(`pnpmSeed ${this.#pnpmSeed}: ${seedResult.reason}`);
-      }
-
-      // Writable, and only this session's copy: the seed is never mounted.
-      mounts.push({ hostPath: copy, sandboxPath: copy });
-    }
-    let machServices: { register: string[]; lookup: string[] } | undefined;
-    // When the seed is unusable the session still starts: Playwright then reports a missing
-    // browser, which the agent can pass on, instead of downloading one.
-    if (this.#browserSeed) {
-      const copy = join(this.#sessionRoot, '.browsers');
-      excludeFromSessionRoot(this.#sessionRoot, '/.browsers/');
-      this.#browserSeedResult = seedBrowsersCopy(this.#browserSeed, copy);
-      const seedResult = this.#browserSeedResult;
-      if (seedResult.reason && seedResult.reason !== 'already present') {
-        console.warn(`browserSeed ${this.#browserSeed}: ${seedResult.reason}`);
-      }
-      // A restarted session already has its copy; it is just as usable as a fresh clone.
-      if (seedResult.seeded || seedResult.reason === 'already present') {
-        // Read-only, at its host path (this provider shows mounts where they live), and only this
-        // session's copy: the seed is never mounted. A read-only mount is also write-protected.
-        mounts.push({ hostPath: copy, sandboxPath: copy, readonly: true });
-        this.#env.PLAYWRIGHT_BROWSERS_PATH = copy;
-        machServices = { register: [...BROWSER_MACH_SERVICES.register], lookup: [...BROWSER_MACH_SERVICES.lookup] };
+    let machServices: PreparedSeed['machServices'];
+    const seedEnv: Record<string, string> = {};
+    for (const seed of this.#seeds) {
+      const prepared = seed.prepare();
+      this.#seedResults[seed.name] = prepared.result;
+      mounts.push(...prepared.mounts);
+      Object.assign(seedEnv, prepared.env);
+      if (prepared.machServices) {
+        machServices = {
+          register: [...(machServices?.register ?? []), ...prepared.machServices.register],
+          lookup: [...(machServices?.lookup ?? []), ...prepared.machServices.lookup],
+        };
       }
     }
+    this.#seedEnv = seedEnv;
     const sb = await createSandbox({
       cwd: this.#sessionRoot,
       branch: this.#branch,
@@ -294,7 +223,7 @@ export class SeatbeltSandbox extends MastraSandbox {
     await this.ensureRunning();
     const sb = this.#sb!;
     // Static env, then Factory's runtime env, then this command's env (e.g. a short-lived GH_TOKEN).
-    const env = { ...this.#env, ...this.getEnv(), ...(options.env ?? {}) };
+    const env = { ...this.#env, ...this.#seedEnv, ...this.getEnv(), ...(options.env ?? {}) };
     const limitMs = Math.min(options.timeout ?? this.#timeoutMs, this.#timeoutMs);
     const secs = Math.max(1, Math.ceil(limitMs / 1000));
     const lease = await this.#limiter?.acquire({

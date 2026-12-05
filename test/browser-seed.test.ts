@@ -1,22 +1,40 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BROWSER_MACH_SERVICES, SandboxIsolationError, SeatbeltSandbox } from '../src/sandbox.ts';
-import { seedBrowsersCopy } from '../src/seed.ts';
+import { browserSeed } from '../src/seed.ts';
 
-const skip = process.platform === 'darwin' ? false : 'APFS clones are macOS only';
+/** Stands in for `cloneTree`, so these rules run on any OS. */
+const copyTree = (src: string, dst: string) => cpSync(src, dst, { recursive: true, errorOnExist: true, force: false });
 
-/** A seed holding Playwright's browser layout, plus a scratch dir to clone into. */
-function fixture(): { dir: string; seed: string; copy: string } {
+/** A seed holding Playwright's browser layout, plus a session root to clone into. */
+function fixture() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'mfms-browsers-')));
   const seed = join(dir, 'seed');
   const browser = join(seed, 'browsers', 'chromium_headless_shell-1234', 'chrome-headless-shell-mac-arm64');
   mkdirSync(browser, { recursive: true });
   writeFileSync(join(browser, 'chrome-headless-shell'), 'browser bytes');
-  return { dir, seed, copy: join(dir, 'session', '.browsers') };
+  const sessionRoot = join(dir, 'session');
+  mkdirSync(join(sessionRoot, '.git', 'info'), { recursive: true });
+  const copy = join(sessionRoot, '.browsers');
+  const make = (clone = copyTree) => browserSeed(seed, { sessionRoot, denyRead: [], clone });
+  return { dir, seed, sessionRoot, copy, make };
 }
+
+/** What a session with a usable copy gets. */
+const usable = (copy: string) => ({
+  mounts: [{ hostPath: copy, sandboxPath: copy, readonly: true }],
+  env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1', PLAYWRIGHT_BROWSERS_PATH: copy },
+  machServices: {
+    register: ['org.chromium.*'],
+    lookup: ['org.chromium.Chromium.MachPortRendezvousServer.*'],
+  },
+});
+
+/** What it gets without one: only the order not to download. */
+const unusable = { mounts: [], env: { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' } };
 
 test('BROWSER_MACH_SERVICES: register org.chromium.*, look up only the rendezvous server', () => {
   assert.deepEqual(BROWSER_MACH_SERVICES, {
@@ -25,54 +43,58 @@ test('BROWSER_MACH_SERVICES: register org.chromium.*, look up only the rendezvou
   });
 });
 
-test('seedBrowsersCopy clones the browsers tree once and keeps the session copy', { skip }, () => {
-  const { dir, seed, copy } = fixture();
+test('prepare clones the browsers tree once and keeps the session copy', () => {
+  const { dir, seed, sessionRoot, copy, make } = fixture();
   try {
-    assert.deepEqual(seedBrowsersCopy(seed, copy), { seeded: true });
-    const cloned = join(copy, 'chromium_headless_shell-1234', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell');
-    assert.equal(readFileSync(cloned, 'utf8'), 'browser bytes');
+    assert.deepEqual(make().prepare(), { ...usable(copy), result: { seeded: true } });
+    const rel = join('chromium_headless_shell-1234', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell');
+    assert.equal(readFileSync(join(copy, rel), 'utf8'), 'browser bytes');
 
     // The copy is the session's: writing to it does not reach the seed.
-    writeFileSync(cloned, 'session change');
-    assert.equal(readFileSync(join(seed, 'browsers', 'chromium_headless_shell-1234', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell'), 'utf8'), 'browser bytes');
+    writeFileSync(join(copy, rel), 'session change');
+    assert.equal(readFileSync(join(seed, 'browsers', rel), 'utf8'), 'browser bytes');
 
     writeFileSync(join(copy, 'session-only'), 'kept');
-    assert.deepEqual(seedBrowsersCopy(seed, copy), { seeded: false, reason: 'already present' });
+    assert.deepEqual(make().prepare(), { ...usable(copy), result: { seeded: false, reason: 'already present' } });
     assert.equal(readFileSync(join(copy, 'session-only'), 'utf8'), 'kept');
+    assert.equal(readFileSync(join(sessionRoot, '.git/info/exclude'), 'utf8'), '/.browsers/\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('seedBrowsersCopy: a missing seed is reported, then retried once it appears', { skip }, () => {
-  const { dir, seed, copy } = fixture();
+test('a missing browser seed is reported, then retried once it appears', (t) => {
+  const { dir, seed, copy, make } = fixture();
   try {
+    const warn = t.mock.method(console, 'warn', () => undefined);
     rmSync(seed, { recursive: true, force: true });
-    const first = seedBrowsersCopy(seed, copy);
-    assert.equal(first.seeded, false);
-    assert.match(first.reason ?? '', /unseeded: /);
+    const { result, ...first } = make().prepare();
+    assert.deepEqual(first, unusable);
+    assert.equal(result.seeded, false);
+    assert.match(result.reason ?? '', /^unseeded: /);
+    assert.deepEqual(warn.mock.calls.map((c) => c.arguments), [[`browserSeed ${seed}: ${result.reason}`]]);
     assert.ok(existsSync(copy), 'the session still gets an empty dir');
 
     mkdirSync(join(seed, 'browsers', 'chromium_headless_shell-1234'), { recursive: true });
-    assert.deepEqual(seedBrowsersCopy(seed, copy), { seeded: true });
+    assert.deepEqual(make().prepare().result, { seeded: true });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('seedBrowsersCopy: a failed clone leaves no .partial and is retried', { skip }, () => {
-  const { dir, seed, copy } = fixture();
+test('a clone that fails part-way publishes nothing, leaves no .partial and is retried', (t) => {
+  const { dir, copy, make } = fixture();
   try {
-    // A seed dir without `browsers/` makes the clone fail.
-    rmSync(join(seed, 'browsers'), { recursive: true, force: true });
-    const failed = seedBrowsersCopy(seed, copy);
-    assert.equal(failed.seeded, false);
-    assert.match(failed.reason ?? '', /unseeded: browsers: /);
-    assert.ok(existsSync(copy));
+    t.mock.method(console, 'warn', () => undefined);
+    const halfway = (_src: string, dst: string) => {
+      mkdirSync(join(dst, 'half'), { recursive: true });
+      throw new Error('disk full');
+    };
+    assert.deepEqual(make(halfway).prepare(), { ...unusable, result: { seeded: false, reason: 'unseeded: browsers: disk full' } });
+    assert.deepEqual(readdirSync(copy), []);
     assert.equal(existsSync(`${copy}.partial`), false);
 
-    mkdirSync(join(seed, 'browsers', 'chromium_headless_shell-1234'), { recursive: true });
-    assert.deepEqual(seedBrowsersCopy(seed, copy), { seeded: true });
+    assert.deepEqual(make().prepare().result, { seeded: true });
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
