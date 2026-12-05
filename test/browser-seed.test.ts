@@ -5,6 +5,7 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { BROWSER_MACH_SERVICES, SandboxIsolationError, SeatbeltSandbox } from '../src/sandbox.ts';
 import { browserSeed } from '../src/seed.ts';
+import { sessionRoot } from '../src/session-root.ts';
 
 /** Stands in for `cloneTree`, so these rules run on any OS. */
 const copyTree = (src: string, dst: string) => cpSync(src, dst, { recursive: true, errorOnExist: true, force: false });
@@ -16,11 +17,11 @@ function fixture() {
   const browser = join(seed, 'browsers', 'chromium_headless_shell-1234', 'chrome-headless-shell-mac-arm64');
   mkdirSync(browser, { recursive: true });
   writeFileSync(join(browser, 'chrome-headless-shell'), 'browser bytes');
-  const sessionRoot = join(dir, 'session');
-  mkdirSync(join(sessionRoot, '.git', 'info'), { recursive: true });
-  const copy = join(sessionRoot, '.browsers');
-  const make = (clone = copyTree) => browserSeed(seed, { sessionRoot, denyRead: [], clone });
-  return { dir, seed, sessionRoot, copy, make };
+  const session = sessionRoot(dir, 'session');
+  mkdirSync(join(session.path, '.git', 'info'), { recursive: true });
+  const copy = join(session.path, '.browsers');
+  const make = (clone = copyTree) => browserSeed(seed, { session, denyRead: [], clone });
+  return { dir, seed, session, copy, make };
 }
 
 /** What a session with a usable copy gets. */
@@ -44,7 +45,7 @@ test('BROWSER_MACH_SERVICES: register org.chromium.*, look up only the rendezvou
 });
 
 test('prepare clones the browsers tree once and keeps the session copy', () => {
-  const { dir, seed, sessionRoot, copy, make } = fixture();
+  const { dir, seed, session, copy, make } = fixture();
   try {
     assert.deepEqual(make().prepare(), { ...usable(copy), result: { seeded: true } });
     const rel = join('chromium_headless_shell-1234', 'chrome-headless-shell-mac-arm64', 'chrome-headless-shell');
@@ -57,7 +58,7 @@ test('prepare clones the browsers tree once and keeps the session copy', () => {
     writeFileSync(join(copy, 'session-only'), 'kept');
     assert.deepEqual(make().prepare(), { ...usable(copy), result: { seeded: false, reason: 'already present' } });
     assert.equal(readFileSync(join(copy, 'session-only'), 'utf8'), 'kept');
-    assert.equal(readFileSync(join(sessionRoot, '.git/info/exclude'), 'utf8'), '/.browsers/\n');
+    assert.equal(readFileSync(join(session.path, '.git/info/exclude'), 'utf8'), '/.browsers/\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -4,10 +4,11 @@
  * the session copy. Sessions write at most their copy; nothing flows back into the seed.
  */
 import { execFileSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
 import { dirname, isAbsolute, join } from 'node:path';
 import type { MountConfig } from '@ai-hero/sandcastle';
-import { real, SandboxIsolationError, within } from './paths.ts';
+import { refuseSeedOverlap } from './deny-read.ts';
+import type { SeedName, SessionRoot } from './session-root.ts';
 
 /**
  * Clone a directory tree on APFS in one `clonefileat(2)` call: near-instant per file and no extra
@@ -47,8 +48,8 @@ export const BROWSER_MACH_SERVICES = {
 } as const;
 
 export interface SeedOptions {
-  /** The session root, a git repo: the session copy lives in it. */
-  sessionRoot: string;
+  /** The session whose copy this fills. */
+  session: SessionRoot;
   /** Paths the seed must neither be inside nor hold. */
   denyRead: readonly string[];
   /** Test seam; the default is `cloneTree`, which only works on macOS. */
@@ -63,11 +64,9 @@ export interface PreparedSeed {
   result: SeedResult;
 }
 
-type SeedName = 'pnpmSeed' | 'browserSeed';
-
 export interface Seed {
   readonly name: SeedName;
-  /** Clone what the session copy lacks, and say how to use it. The session root must exist. */
+  /** Clone what the session copy lacks, and say how to use it. The session root must be created. */
   prepare(): PreparedSeed;
 }
 
@@ -77,9 +76,10 @@ export interface Seed {
  * downloads as usual. Each subtree is retried on its own.
  */
 export function pnpmSeed(hostDir: string, options: SeedOptions): Seed {
-  return createSeed('pnpmSeed', '.pnpm', hostDir, options, (copy, clone) => {
+  return createSeed('pnpmSeed', hostDir, options, (copy, clone) => {
     mkdirSync(copy, { recursive: true });
-    const parts = ['cache', 'store'].map((sub) => ({ sub, target: join(copy, sub) }));
+    // Commands can write the copy, so each subtree is staged beside it, not in it.
+    const parts = ['cache', 'store'].map((sub) => ({ sub, target: join(copy, sub), staged: `${copy}.${sub}.partial` }));
     const result = fill(hostDir, parts, clone);
     return {
       // Writable, and only this session's copy: the seed is never mounted.
@@ -96,8 +96,8 @@ export function pnpmSeed(hostDir: string, options: SeedOptions): Seed {
  * on, instead of downloading one.
  */
 export function browserSeed(hostDir: string, options: SeedOptions): Seed {
-  return createSeed('browserSeed', '.browsers', hostDir, options, (copy, clone) => {
-    const result = fill(hostDir, [{ sub: 'browsers', target: copy }], clone);
+  return createSeed('browserSeed', hostDir, options, (copy, clone) => {
+    const result = fill(hostDir, [{ sub: 'browsers', target: copy, staged: `${copy}.partial` }], clone);
     const env: Record<string, string> = { PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1' };
     // A restarted session already has its copy; it is just as usable as a fresh clone.
     if (!result.seeded && result.reason !== 'already present') return { mounts: [], env, result };
@@ -116,23 +116,17 @@ export function browserSeed(hostDir: string, options: SeedOptions): Seed {
 /** What every seed does the same way; `rules` is what differs. */
 function createSeed(
   name: SeedName,
-  copyName: string,
   hostDir: string,
-  { sessionRoot, denyRead, clone = cloneTree }: SeedOptions,
+  { session, denyRead, clone = cloneTree }: SeedOptions,
   rules: (copy: string, clone: (src: string, dst: string) => void) => PreparedSeed,
 ): Seed {
   if (!isAbsolute(hostDir)) throw new Error(`${name} must be absolute: ${hostDir}`);
-  // Sessions get a readable copy of the seed, so it must not be (or hold) anything secret.
-  const rs = real(hostDir);
-  for (const p of denyRead) {
-    const rp = real(p);
-    if (within(rs, rp) || within(rp, rs)) throw new SandboxIsolationError(`${name} ${hostDir} overlaps deny path ${p}`);
-  }
+  refuseSeedOverlap(name, hostDir, denyRead);
   return {
     name,
     prepare() {
-      excludeFromSessionRoot(sessionRoot, `/${copyName}/`);
-      const prepared = rules(join(sessionRoot, copyName), clone);
+      session.excludeCopy(name);
+      const prepared = rules(session.copies[name], clone);
       // A configured seed that did not seed is the operator's problem, not the session's: say so
       // once instead of letting the session run cold without a trace.
       const { reason } = prepared.result;
@@ -142,18 +136,16 @@ function createSeed(
   };
 }
 
-/** Keep a session-internal dir out of `git status` in the session root. */
-function excludeFromSessionRoot(sessionRoot: string, pattern: string): void {
-  const exclude = join(sessionRoot, '.git', 'info', 'exclude');
-  if (!(existsSync(exclude) && readFileSync(exclude, 'utf8').includes(pattern))) appendFileSync(exclude, `${pattern}\n`);
-}
-
 /**
  * Clone `<seedDir>/<sub>` to `target` for each part the session does not have yet. A target with
  * content is kept: a restarted session keeps what it added itself. A target left empty by a failed
  * clone is retried on the next start, and without a usable seed the targets start empty.
+ *
+ * Sandboxed commands can write a pnpm copy, and one that left its process group can still be writing
+ * while this runs, so nothing is cloned or deleted recursively in there. Each `staged` must be in a
+ * dir commands can't write: trees are built and deleted there, and only renamed in or out.
  */
-function fill(seedDir: string, parts: { sub: string; target: string }[], clone: (src: string, dst: string) => void): SeedResult {
+function fill(seedDir: string, parts: { sub: string; target: string; staged: string }[], clone: (src: string, dst: string) => void): SeedResult {
   for (const { target } of parts) mkdirSync(dirname(target), { recursive: true });
 
   // Content means "this dir is the session's now", whether it came from the seed or from the
@@ -172,9 +164,9 @@ function fill(seedDir: string, parts: { sub: string; target: string }[], clone: 
 
   let seeded = false;
   const failures: string[] = [];
-  for (const { sub, target } of pending) {
+  for (const { sub, target, staged } of pending) {
     try {
-      stageAndPublish(join(seed, sub), target, clone);
+      stageAndPublish(join(seed, sub), target, staged, clone);
       seeded = true;
     } catch (err) {
       failures.push(`${sub}: ${(err as Error).message}`);
@@ -183,19 +175,33 @@ function fill(seedDir: string, parts: { sub: string; target: string }[], clone: 
   return failures.length === 0 ? { seeded } : { seeded, reason: `unseeded: ${failures.join('; ')}` };
 }
 
-/** Publish only a complete clone, and only over the empty dir the caller checked. */
-function stageAndPublish(src: string, target: string, clone: (src: string, dst: string) => void): void {
-  const staged = `${target}.partial`;
+/**
+ * Publish only a complete clone, and only over the empty dir the caller checked. `staged` must be
+ * in a dir commands can't write.
+ */
+function stageAndPublish(src: string, target: string, staged: string, clone: (src: string, dst: string) => void): void {
   try {
     rmSync(staged, { recursive: true, force: true });
     clone(src, staged);
-    rmSync(target, { recursive: true, force: true });
+    discard(target, dirname(staged));
     renameSync(staged, target);
   } catch (err) {
     rmSync(staged, { recursive: true, force: true });
     mkdirSync(target, { recursive: true });
     throw err;
   }
+}
+
+/**
+ * Delete `path`, which a sandboxed command may be changing. A recursive delete in place can be
+ * steered outside by swapping a dir for a symlink mid-walk (Node 22's `rmSync` follows it), so
+ * rename it into `hostDir` first: commands can't reach it there.
+ */
+function discard(path: string, hostDir: string): void {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return;
+  const trash = mkdtempSync(join(hostDir, '.discard-'));
+  renameSync(path, join(trash, 'x'));
+  rmSync(trash, { recursive: true, force: true });
 }
 
 /** True when the path is missing or an empty directory. */

@@ -4,6 +4,7 @@ import { mkdirSync, mkdtempSync, cpSync, existsSync, readFileSync, readdirSync, 
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { cloneTree, pnpmSeed } from '../src/seed.ts';
+import { sessionRoot } from '../src/session-root.ts';
 import { SandboxIsolationError, SeatbeltSandbox } from '../src/sandbox.ts';
 
 const skip = process.platform === 'darwin' ? false : 'APFS clones are macOS only';
@@ -17,11 +18,11 @@ function fixture() {
   for (const sub of ['store/v11/files/00', 'cache/v12/metadata']) mkdirSync(join(seed, sub), { recursive: true });
   writeFileSync(join(seed, 'store/v11/files/00/pkg'), 'package bytes');
   writeFileSync(join(seed, 'cache/v12/metadata/left-pad.jsonl'), '{}');
-  const sessionRoot = join(dir, 'session');
-  mkdirSync(join(sessionRoot, '.git', 'info'), { recursive: true });
-  const copy = join(sessionRoot, '.pnpm');
-  const make = (hostDir = seed) => pnpmSeed(hostDir, { sessionRoot, denyRead: [], clone: copyTree });
-  return { dir, seed, sessionRoot, copy, make, done: () => rmSync(dir, { recursive: true, force: true }) };
+  const session = sessionRoot(dir, 'session');
+  mkdirSync(join(session.path, '.git', 'info'), { recursive: true });
+  const copy = join(session.path, '.pnpm');
+  const make = (hostDir = seed) => pnpmSeed(hostDir, { session, denyRead: [], clone: copyTree });
+  return { dir, seed, session, copy, make, done: () => rmSync(dir, { recursive: true, force: true }) };
 }
 
 test('cloneTree clones a whole directory tree, and the copy is independent', { skip }, () => {
@@ -52,7 +53,7 @@ test('cloneTree refuses to overwrite and reports a missing source', { skip }, ()
 test('creating a pnpm seed validates the path and leaves the disk untouched', () => {
   const f = fixture();
   try {
-    const options = { sessionRoot: join(f.dir, 'untouched'), denyRead: [join(f.dir, 'secrets')] };
+    const options = { session: sessionRoot(f.dir, 'untouched'), denyRead: [join(f.dir, 'secrets')] };
     assert.throws(
       () => pnpmSeed('seed', options),
       (err: Error) => err.constructor === Error && err.message === 'pnpmSeed must be absolute: seed',
@@ -66,7 +67,7 @@ test('creating a pnpm seed validates the path and leaves the disk untouched', ()
       );
     }
     pnpmSeed(f.seed, options);
-    assert.equal(existsSync(options.sessionRoot), false);
+    assert.equal(existsSync(options.session.path), false);
   } finally {
     f.done();
   }
@@ -87,7 +88,7 @@ test('prepare clones store and cache once, and keeps an existing copy', () => {
     assert.deepEqual(f.make().prepare(), { ...expected, result: { seeded: false, reason: 'already present' } });
     assert.equal(readFileSync(join(f.copy, 'store/mine'), 'utf8'), 'x');
     // The copy stays out of the session root's `git status`, listed once.
-    assert.equal(readFileSync(join(f.sessionRoot, '.git/info/exclude'), 'utf8'), '/.pnpm/\n');
+    assert.equal(readFileSync(join(f.session.path, '.git/info/exclude'), 'utf8'), '/.pnpm/\n');
   } finally {
     f.done();
   }

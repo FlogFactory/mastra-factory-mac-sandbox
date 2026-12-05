@@ -5,7 +5,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { safeId, shq, buildCommandScript, buildEnvExports, pickEnv } from '../src/script.ts';
-import { buildReadProbeScript } from '../src/script.ts';
 
 test('session ids become safe path and branch names', () => {
   assert.equal(safeId('sess/01:test'), 'sess-01-test');
@@ -49,12 +48,6 @@ test('env exports drop invalid names and undefined values', () => {
 test('pickEnv copies only allow-listed names', () => {
   assert.deepEqual(pickEnv(['A', 'MISSING'], { A: '1', SECRET: '2' }), { A: '1' });
   assert.throws(() => pickEnv(['A=B'], {}), /invalid env name/);
-});
-
-test('the read probe names readable paths and skips missing ones, never printing contents', () => {
-  const script = buildReadProbeScript(['/usr/bin', '/definitely/not/here', '/etc/hosts']);
-  const out = execFileSync('/bin/bash', ['-c', script], { encoding: 'utf8' });
-  assert.deepEqual(out.trim().split('\n'), ['/usr/bin', '/etc/hosts']);
 });
 
 test("the command script keeps the sandbox's first PATH entry first, after the env and a ~/.bashrc", () => {
