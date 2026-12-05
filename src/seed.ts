@@ -4,8 +4,8 @@
  * Sessions write only their copy; nothing flows back into the seed.
  */
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 /**
  * Clone a directory tree on APFS in one `clonefileat(2)` call: near-instant per file and no extra
@@ -40,6 +40,10 @@ export interface SeedResult {
  * session does not have that subtree yet. A subtree with content is kept: a restarted session keeps
  * the packages it added. A subtree left empty by a failed clone is retried on the next start, and
  * without a usable seed the dirs start empty, so pnpm downloads as usual.
+ *
+ * Sandboxed commands can write `copyDir`, and one that left its process group can still be writing
+ * while this runs, so nothing is cloned or deleted recursively in there. `copyDir`'s parent must be
+ * a dir commands can't write: trees are built and deleted in it, and only renamed in or out.
  */
 export function seedPnpmCopy(seedDir: string, copyDir: string): SeedResult {
   mkdirSync(dirname(copyDir), { recursive: true });
@@ -63,12 +67,12 @@ export function seedPnpmCopy(seedDir: string, copyDir: string): SeedResult {
   const failures: string[] = [];
   for (const sub of pending) {
     const target = join(copyDir, sub);
-    const staged = `${target}.partial`;
+    const staged = join(dirname(copyDir), `${basename(copyDir)}.${sub}.partial`);
     try {
       rmSync(staged, { recursive: true, force: true });
       cloneTree(join(seed, sub), staged);
       // Publish only a complete subtree, and only over the empty dir checked above.
-      rmSync(target, { recursive: true, force: true });
+      discard(target, dirname(copyDir));
       renameSync(staged, target);
       seeded = true;
     } catch (err) {
@@ -78,6 +82,18 @@ export function seedPnpmCopy(seedDir: string, copyDir: string): SeedResult {
     }
   }
   return failures.length === 0 ? { seeded } : { seeded, reason: `unseeded: ${failures.join('; ')}` };
+}
+
+/**
+ * Delete `path`, which a sandboxed command may be changing. A recursive delete in place can be
+ * steered outside by swapping a dir for a symlink mid-walk (Node 22's `rmSync` follows it), so
+ * rename it into `hostDir` first: commands can't reach it there.
+ */
+function discard(path: string, hostDir: string): void {
+  if (!lstatSync(path, { throwIfNoEntry: false })) return;
+  const trash = mkdtempSync(join(hostDir, '.discard-'));
+  renameSync(path, join(trash, 'x'));
+  rmSync(trash, { recursive: true, force: true });
 }
 
 /** True when the path is missing or an empty directory. */

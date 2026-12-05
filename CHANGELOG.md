@@ -2,6 +2,10 @@
 
 All notable changes to this package. It follows [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- Security fix (`pnpmSeed`): when re-seeding, the host no longer clones or recursively deletes inside the session's `.pnpm`, which sandboxed commands can write. Trees are built and deleted in the session root and only renamed in or out.
+
 ## 0.3.5 (2026-12-04)
 
 - `provider` is now `local` (was `sandcastle-seatbelt`). Factory roots a session from `workingDirectory` when it builds the session's workspace only for a `local` provider, so 0.3.4's change didn't reach it: a session whose workspace was reused still kept an empty root, and `submit_plan` still failed with "this session has no workspace root". Commands run on this host and its paths are host paths, so `local` is accurate.
