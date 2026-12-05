@@ -122,7 +122,7 @@ test('a subtree the seed could not provide is retried on the next start', (t) =>
     assert.equal(first.seeded, true);
     assert.match(first.reason!, /^unseeded: store: /);
     assert.deepEqual(readdirSync(join(f.copy, 'store')), []);
-    assert.equal(existsSync(join(f.copy, 'store.partial')), false);
+    assert.equal(existsSync(`${f.copy}.store.partial`), false);
     // The session installs while the store was missing, so its copy holds real data.
     writeFileSync(join(f.copy, 'cache/session-file'), 'kept');
     // The seed is filled, the session restarts: the store is cloned, the cache is left alone.
