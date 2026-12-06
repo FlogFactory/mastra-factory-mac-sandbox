@@ -2,6 +2,10 @@
 
 All notable changes to this package. It follows [Semantic Versioning](https://semver.org).
 
+## Unreleased
+
+- Dependency update: `@ai-hero/sandcastle` 0.19.0 (from 0.18.0). Sandcastle's 0.19.0 changes are in its Docker, Podman, Vercel, Sprites, E2B, Modal and Daytona providers, `sandcastle init`, and validation of agent-provider config keys, none of which this package uses. Its Seatbelt provider and `createSandbox()` are unchanged, so sessions behave as before.
+
 ## 0.3.6 (2026-12-06)
 
 - Security fix: `destroy()` moves the sandbox's private `HOME` and `TMPDIR` to a path commands can't write before deleting them, so a process left over from a command can't steer the delete outside the session.
