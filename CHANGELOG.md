@@ -2,7 +2,7 @@
 
 All notable changes to this package. It follows [Semantic Versioning](https://semver.org).
 
-## Unreleased
+## 0.3.7 (2026-12-10)
 
 - Dependency update: `@ai-hero/sandcastle` 0.19.0 (from 0.18.0). Sandcastle's 0.19.0 changes are in its Docker, Podman, Vercel, Sprites, E2B, Modal and Daytona providers, `sandcastle init`, and validation of agent-provider config keys, none of which this package uses. Its Seatbelt provider and `createSandbox()` are unchanged, so sessions behave as before.
 - Dependency update: `@mastra/core` 1.89.0 and `@mastra/factory` 0.34.0. Peer dependency ranges are unchanged.
