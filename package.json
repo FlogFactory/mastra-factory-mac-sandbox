@@ -59,7 +59,7 @@
   "devDependencies": {
     "@mastra/core": "1.89.0",
     "@mastra/factory": "0.34.0",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "typescript": "7.0.2"
   },
   "publishConfig": {
